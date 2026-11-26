@@ -59,7 +59,57 @@ During a violent 180° flick (`500+ °/sec`), tiles entering at the start of the
 
 ---
 
-## 4. Five hard engineering constraints to confront head-on
+## 4. Tile Microarchitecture (9-Block Execution Model)
+
+Making display-driven continuous rendering viable in hardware (and faithfully emulating it in D3D12 compute + `ExecuteIndirect` / Work Graphs) requires nine explicit µarch blocks—not just a job list and a queue:
+
+1. **Front-End Visibility & Invalidation Feeder:** runs every display tick to emit fast visibility/motion vectors, anchor-pose reprojection residuals, disocclusion masks, lighting/shadow revision deltas, and camera velocity tier (`static`, `smooth_pursuit`, `whip_pan`, `cut`).
+2. **On-Chip Tile State Directory (Metadata SRAM):** separates the tiny per-tile control state (`16–32 bytes/tile`, ~`130–260 KB` at `1080p` `16×16`, which **does** fit in on-chip L1/SRAM) from the large persistent pixel backing store (`120–240 MB` in VRAM). Stores `current_tier`, `age (0..255)`, `anchor_pose_id`, `geo_rev`, `light_rev`, `dirty_subtile_mask`, `expected_lifetime`, and `published_version`.
+3. **Prioritization Engine:** scores every active tile using `Error × ShiftedGaze(ω) × ExpectedScreenLifetime(v) / Cost`, applying leading-edge focus, trailing-edge starvation, smooth-pursuit protection, and deceleration pre-warming.
+4. **Priority-Bucketed Queue & Deadline Evictor:** replaces pointer-chasing CPU heaps (`O(log N)`) with a GPU-native **8–16 bin priority bucket queue** (single-pass wave histogram + prefix sum → contiguous compacted indices). Overflow lower-priority bins are evicted cleanly at the deadline so no unbounded backlog ever accumulates.
+5. **Job Coalescer & Morton Spatial Batcher:** sits between Queue and Execution Units, grouping admitted jobs by **`JobType`** (eliminating SIMT wave divergence) and **Morton/Z-order tile index** (preserving L1/L2 texture-cache locality across neighboring tiles).
+6. **Typed Job Execution Units:** execute homogeneous tile kernels: `COARSE_4X4_AVG` (guaranteed fallback on cuts/whips), `REFINE_2X2`, `REFINE_1X1`, `SPECULAR_VIEW`, and amortized `LIGHT_SHADOW_UPDATE`.
+7. **Budget Governor & Deadline Watchdog:** tracks EWMA execution cost (`µs` per job type), dynamically computes the per-refresh admission cap `K`, and flips the queue into **Emergency Coarse Mode** when dirty-tile bursts exceed budget.
+8. **Atomic Tile Version Controller & History Firewall:** double-buffers tile writes and atomically bumps `published_version` only on completion (zero half-painted tile tearing), while guaranteeing temporary coarse blurs and warped display outputs never overwrite authoritative cache entries.
+9. **Reserved Warp & Scanout Lane:** dedicated high-priority GPU lane (D3D12 `HIGH`-priority queue; dedicated fixed-function silicon in hardware) reading only committed tile versions so shading bursts can never starve presentation.
+
+---
+
+## 5. Tile Size and Shape Architecture Research
+
+Tile geometry directly governs **directory SRAM size**, **invalidation amplification (false sharing)**, **SIMT wave occupancy**, **2×2 quad derivative alignment**, **DRAM cache-line coalescing**, and **leading-edge wrapping efficiency**. Rather than assuming `16×16` squares are optimal, Continuous Render Lab explicitly benchmarks both **size** and **shape**:
+
+### Candidate sizes (square baseline @ 1080p)
+
+| Tile Size | Pixels / Tile | NVIDIA Warps (32) | Tiles @ 1080p | Directory SRAM (24 B/tile) | Key Tradeoff |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`4×4`** | 16 | 0.5 (underfills warp) | 129,600 | ~3.11 MB | Minimal false sharing, but huge SRAM + queue/scheduling overhead. |
+| **`8×8`** | 64 | 2.0 (exact fit) | 32,400 | ~778 KB | 4× less silhouette over-invalidation than `16×16`; exact 1 AMD wave / 2 NVIDIA warps. |
+| **`16×16`** | 256 | 8.0 | 8,160 | ~196 KB | Fits on-chip SRAM easily; matches D3D12 VRS Tier 2 (`16×16`); 4× worse edge false sharing than `8×8`. |
+| **`32×32`** | 1,024 | 32.0 | 2,040 | ~49 KB | Lowest scheduler cost, but severe over-invalidation along thin edges and slow turns. |
+
+### Candidate shapes & hierarchical fabrics
+
+| Tile Shape / Structure | Architectural Hypothesis | Likely Strengths | Likely Weaknesses |
+| :--- | :--- | :--- | :--- |
+| **Square (`8×8`, `16×16`)** | Isotropic baseline | Best perimeter-to-area ratio, optimal 2D Morton/DRAM swizzle, clean `2×2` quad mip derivatives. | Over-invalidates along thin vertical panning edges and silhouettes. |
+| **Vertical strip (`4×16`, `8×16`)** | Motion-matched to horizontal yaw (dominant in FPS/3D turns) | Wraps vertical leading-edge entry strips and vertical pillar disocclusions with 2–4× less wasted shading. | Worse on vertical pitch turns; narrower horizontal DRAM burst width unless 2D-swizzled. |
+| **Horizontal strip (`16×4`, `16×8`)** | Scanout- and row-burst-aligned | Aligns with horizontal DRAM cache lines and potential scanline-order deadlines. | Severe over-invalidation during horizontal camera panning. |
+| **Hierarchical `16×16` macro-tile + `16-bit` (`4×4`) sub-tile mask** | **Leading hardware candidate:** decouple scheduling granularity from shading granularity | Keeps directory tiny (`~200 KB`) and queue fast (`8,160` macro-tiles @ 1080p), while Execution Units skip clean `4×4` sub-tiles inside dirty macro-tiles! | Slightly more complex sub-tile compaction inside the shading kernel. |
+| **Eccentricity quadtree (`8×8` inner + `16×16`/`32×32` outer)** | Foveal / Focus-of-Expansion spatial hierarchy | Fine granularity where gaze lands, coarse scheduling in periphery, 100% power-of-2 addressing. | Cross-level neighbor seam handling at `8×8 ↔ 16×16` boundaries. |
+| **Staggered brick / hexagonal** | Perceptual seam breaking | Breaks straight vertical tile boundaries visually. | Breaks power-of-2 addressing, Morton locality, and DRAM sector alignment (STBN phasing over square grids likely beats it for free). |
+
+### Six µarch metrics used to choose the winning geometry
+1. **Invalidation Amplification Ratio:** `shaded_pixels / truly_dirty_pixels` across `turn_sweep`, `strafe_parallax`, and `forward_foe`.
+2. **Directory SRAM Footprint (KB):** total metadata bytes at `1080p`, `1440p`, and `4K`.
+3. **Front-End + Queue Scheduling Overhead (µs):** histogram + prefix-sum + coalescer time vs. tile count.
+4. **Execution Efficiency (µs per 1,000 shaded pixels):** measures SIMT wave fill and L1/L2 texture locality.
+5. **DRAM Sector Bandwidth Proxy:** estimated bytes transferred accounting for 64B/128B cache-line alignment.
+6. **Seam Visibility Metric:** edge-gradient / PSNR delta specifically along tile boundaries vs. tile interiors.
+
+---
+
+## 6. Five hard engineering constraints to confront head-on
 
 Analytical models (e.g. `20% tiles + 10% overhead = 3.33× speedup`) fail unless five physical and graphics constraints are measured and solved explicitly:
 
@@ -83,7 +133,7 @@ Analytical models (e.g. `20% tiles + 10% overhead = 3.33× speedup`) fail unless
 
 ---
 
-## 5. Carry-over empirical baselines from Frame Warp Lab (`v0.19.0–v0.24.0`)
+## 7. Carry-over empirical baselines from Frame Warp Lab (`v0.19.0–v0.24.0`)
 
 On the local target machine (**Windows 11 ARM64, NVIDIA RTX Spark N1X**), `Frame Warp Lab` already established several critical ground truths that inform this lab:
 - **PAR selective tile compute works at heavy shader loads, but has a crossover floor:** At `1080p` `stress=32–64`, `15%` PAR beat `67%` spatial upscaling (`+2.29 dB`) and VRS Tier 2 (`+3.38 dB`) at `5–7×` faster GPU time (`4K` `stress=64` reached `4.82×` standalone and `12.24×` stacked with zero-alloc DRS). However, at `stress=0` (cheap shaders), fixed full-res visibility + 3-pass dispatch overhead made PAR `1.5–2.9×` *slower* than native rendering.
@@ -94,7 +144,7 @@ Continuous Render Lab starts from those hard-won lessons and pushes into the **n
 
 ---
 
-## 6. Relevant literature and architectural precedent
+## 8. Relevant literature and architectural precedent
 
 | Reference | Core mechanism | Relevance to Continuous Render Lab |
 | :--- | :--- | :--- |

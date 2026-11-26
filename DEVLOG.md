@@ -1,5 +1,11 @@
 # Development log
 
+## v0.1.1 — Prioritize 9-block Tile µarch and Tile Size/Shape research in experiment plan
+
+- Elevated the **Tile Microarchitecture** to top priority across `research.md` and `experiment-plan.md`, specifying all 9 hardware-emulated D3D12 SM 6.0 blocks (Front-End Feeder, On-Chip Tile State Directory SRAM, Prioritization Engine, 8–16 Bin Priority-Bucketed Queue + Deadline Evictor, JobType/Morton Coalescer, Typed Job Execution Units, Closed-Loop Budget Governor, Atomic Tile Version Controller + History Firewall, and Reserved Warp/Scanout Lane).
+- Added a dedicated **Tile Size & Shape Research Matrix** (`E2`) comparing square sizes (`4×4`, `8×8`, `16×16`, `32×32`), motion-aligned rectangular strips (`4×16`, `8×16`, `16×4`, `16×8`), eccentricity quadtrees, staggered bricks, and **Hierarchical `16×16` macro-tiles with `4×4` sub-tile dirty bitmasks** across 6 explicit µarch metrics (invalidation amplification, directory SRAM KB, scheduler µs, wave/execution efficiency, DRAM sector bandwidth, and tile-boundary seams).
+- Bumped `CMakeLists.txt` to `0.1.1`; documentation-only plan refinement (no runtime shader/C++ behavior changed).
+
 ## v0.1.0 — Project bootstrap, build skeleton, and falsification-first research plan
 
 - Created **Continuous Render Lab** on the Desktop matching the repository layout, Windows ARM64 C++20 / D3D12 / HLSL SM 6.0 (`dxc.exe`) toolchain, optional `third_party/streamline/` detection, `.gitignore`, and engineering/observability standards (`AGENTS.md`) of `Frame Warp Lab`.

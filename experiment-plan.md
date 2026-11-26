@@ -13,56 +13,59 @@ Every experiment below is designed to **falsify** a specific assumption before b
 
 ---
 
-## Target architecture to build and evaluate
+## Target Tile µarch Pipeline (9 Explicit Hardware-Emulated Blocks)
+
+Each microarchitectural block is implemented as an isolated D3D12 SM 6.0 GPU pass / structured buffer with its own GPU timestamp and hardware-style CLI counters:
 
 ```
-[Display Clock (120–480 Hz Master Deadline)]
+[Display Master Clock (120–480 Hz Deadline)]
+        │
+        ├──► [9. Reserved Warp & Scanout Lane (HIGH-priority queue, reads committed versions only)]
+        ▼
+[1. Front-End Visibility & Invalidation Feeder]
+    - Pose/velocity/acceleration (ω, dω/dt, v, FoE) + fast visibility + anchor-pose reprojection
         │
         ▼
-[1. Late Pose + Velocity / Acceleration Estimator]
-    - Computes angular velocity (ω), angular acceleration (dω/dt),
-      linear translation (v), and Focus of Expansion (FoE)
+[2. On-Chip Tile State Directory (Metadata SRAM ~130–260 KB @ 1080p)]
+    - Per-tile: tier, age(0..255), anchor_pose_id, geo/light rev, dirty_subtile_mask, published_version
         │
         ▼
-[2. Persistent State Reprojection & Authoritative Firewall]
-    - Compares Screen-Space Anchor-Pose Cache vs. Surface-Space Atlas + VisBuffer
-    - Tracks per-pixel provenance age (0..254 valid, 255 unshaded/coarse)
-    - Never feeds synthesized/blurred display output back into authoritative cache
+[3. Prioritization Engine]
+    - Priority = VisualError × ShiftedGazeWeight(ω) × ExpectedScreenLifetime(v) / Cost
         │
         ▼
-[3. Leading-Edge + Velocity-Adaptive Tile Scheduler]
-    - Computes Priority = VisualError * ShiftedGazeWeight(ω) * ExpectedLifetime(v) / Cost
-    - High velocity / cut -> 100% screen coverage at coarse tier (4×4 / 2×2 + directional avg)
-    - Decelerating -> pre-warm leading edge + destination gaze zone to 1×1
-    - Small moves / still -> funnel 100% compute into changed tiles & dynamic layers
+[4. Priority-Bucketed Queue & Deadline Evictor (8–16 GPU Histogram Bins)]
+    - Wave-compacted admission; overflow bins dropped cleanly at deadline (zero backlog)
         │
         ▼
-[4. Independent Multi-Frequency Shading & Lighting Layers]
-    - Visibility / transforms @ display rate
-    - Dynamic / view-dependent specular @ high rate
-    - Diffuse / GI / shadows / reflections @ amortized rates (tested for phase lag)
+[5. Job Coalescer & Morton Spatial Batcher]
+    - Groups admitted jobs by JobType (zero SIMD divergence) + Morton Z-order (L1/L2 locality)
         │
         ▼
-[5. Dedicated High-Priority Presentation & Late UI Compositor]
-    - Consumes latest coherent versioned buffers; never blocked by shading backlog
+[6. Typed Job Execution Units] ◄── [7. Closed-Loop Budget Governor & Deadline Watchdog]
+    - COARSE_4X4_AVG / REFINE_2X2 / REFINE_1X1 / SPECULAR_VIEW / LIGHT_SHADOW_UPDATE
+        │
+        ▼
+[8. Atomic Tile Version Controller & Authoritative History Firewall]
+    - Double-buffered tile commit (zero half-painted tearing); blurs/warps never poison cache
 ```
 
 ---
 
-## Falsification-first experiment sequence
+## Tile-µarch-first experiment sequence (falsification-gated)
 
 | Phase | Experiment | Core Question to Answer | Passing / Falsification Criterion |
 | :---: | :--- | :--- | :--- |
-| **E0** | **Baseline harness, display clock & CLI** | Can we run deterministic Continuity Lab paths, exact-timestamp Ground Truth captures, GPU timestamps, and full JSON CLI inspection with zero stalls? | Locked deadline pacing (`0` misses at baseline), reproducible `.ppm` captures at exact virtual timestamps, full `continuous_render_cli` CRUD/trace control. |
-| **E1** | **Velocity-adaptive coarse-to-fine fallback ("blur on large moves")** | Does switching to full-screen `4×4` / `2×2` coarse average + directional motion blur above velocity threshold $V_{\text{coarse}}$ eliminate camera-cut voids and whip-pan mosaics? | Zero black/void pixels on 100% cuts and 600°/sec whips; smooth full-screen image in 1 refresh; convergence back to `>= 36 dB` / `>= 98%` edge sharpness within `<= 25 ms` at 240 Hz. |
-| **E2** | **Leading-edge priority + Expected Screen Lifetime + Deceleration pre-warming** | Does prioritizing `ShiftedGazeWeight(ω) × ExpectedLifetime(v)` + trailing-edge starvation + deceleration pre-warming beat uniform and static-foveal schedulers at the exact same tile budget? | Measurably higher PSNR/SSIM in the **post-turn landing zone** at `Stop+0 ms` and `Stop+8 ms`, higher average cache reuse per shaded tile (cache-hit lifetime), and zero visible trailing-edge distraction. |
-| **E3** | **Smooth-pursuit vs. whip-pan perceptual calibration** | Where is the exact velocity threshold where coarse averaging turns from "natural motion blur" into objectionable "TAA vaseline" when tracking a moving object or strafing? | Empirically mapped curve across `10, 20, 40, 80, 180, 400 °/sec` (both scripted metrics and blinded human A/B viewing); moving smooth-pursuit targets stay sharp while above-pursuit whips degrade cleanly. |
-| **E4** | **Small-move resampling audit: Chained warp vs. Anchor-pose vs. Surface-space cache** | Does persistent screen-space caching survive subtle mouse drift (`0.5–3 px/refresh`) without progressive blur, or does surface-space caching + high-Hz Visibility Buffer win outright? | Side-by-side sharpness retention (`%` edge contrast after 60 frames of slow drift), memory footprint (MB), and GPU pass time across all three caching structures. |
-| **E5** | **Tile granularity & guard-band overhead sweep (`8×8`, `16×16`, `32×32`)** | How much real-world invalidation amplification occurs along strafing silhouettes, and do tile boundaries remain invisible without +26–56% guard-band bloat? | Measured dirty-tile % vs. dirty-pixel % across `8×8`, `16×16`, `32×32`; boundary seam metric (`dB` delta at tile edges vs. interiors) with and without guard bands. |
-| **E6** | **Decoupled multi-frequency layers (diffuse vs. specular vs. shadows)** | When shadows/GI update at `15–30 Hz` and geometry/specular at `120–240 Hz`, at what cadence mismatch does temporal phase detachment become visible? | Quantified GPU time saved vs. shadow-detachment pixel lag and specular error under camera translation and moving light sources. |
-| **E7** | **Memory bandwidth & 1%-low stress audit** | Does persistent tile state actually reduce **memory bandwidth** (not just shader ALU), or does full-screen cache read/warp/write at 240 Hz bottleneck power-constrained GPUs? | Measured GPU counters / bandwidth proxies (bytes read+written per displayed frame) and `p99` / worst-case frame times at `720p`, `1080p`, `1440p`, and `4K` across `stress = 0..64`. |
-| **E8** | **Equal-compute shootout against modern incumbents** | At the exact same millisecond GPU budget and display refresh, does Continuous Render Lab beat real modern baselines? | Head-to-head PSNR, SSIM, FovVideoVDP, convergence ms, and input-to-present latency vs.: **(A)** Native full render, **(B)** `50–67%` resolution + Temporal Upscaling + VRS + Late Frame Warp, and **(C)** Surface-space shading cache + High-Hz Visibility Buffer. |
-| **E9** | **Microarchitectural requirements ledger** | Only *after* E1–E8 pass in software: which bottlenecks genuinely require fixed-function hardware vs. what standard D3D12 compute/work-graphs already solve? | Data-backed hardware feasibility report citing actual measured dispatch overhead, working-set MB, SIMT wave occupancy, and bandwidth budgets—no speculative speedup calculators. |
+| **E0** | **Tile µarch foundation: Display Clock, Directory SRAM, Feeder & CLI (`v0.2.0`)** | Can we run the deterministic Continuity Lab scene, maintain the Tile State Directory, capture exact-timestamp Ground Truth, and emit full µarch JSON telemetry? | Locked deadline pacing (`0` misses at baseline), reproducible `.ppm` captures, full `continuous_render_cli` telemetry (queue depth, tile age histogram, GPU pass µs). |
+| **E1** | **Job System, Prioritization Engine, Bucketed Queue & Coalescer (`v0.3.0`)** | Does our 8-bin GPU priority queue + `JobType`/Morton coalescer + Leading-Edge (`ShiftedGaze × ExpectedLifetime`) + Deceleration Pre-Warming scheduler beat FIFO and static-foveal schedulers at identical job budgets? | Higher PSNR/SSIM in the **post-turn landing zone** at `Stop+0 ms` and `Stop+8 ms`, higher **average cache lifetime per shaded tile** (leading-edge ROI), `< 150 µs` total queue+coalescer overhead at 1080p, and measurable GPU µs win from Morton/type coalescing vs. uncoalesced dispatch. |
+| **E2** | **Tile Size & Shape µarch Sweep (`v0.4.0`)** | What is the optimal tile size and shape for a display-driven leading-edge GPU: `8×8`, `16×16`, `32×32`, vertical strips (`4×16`, `8×16`), horizontal strips (`16×4`, `16×8`), eccentricity quadtree, or **Hierarchical `16×16` + `4×4` sub-tile dirty bitmask**? | Ranked scorecard across all 6 µarch metrics: invalidation amplification ratio (`shaded_px / dirty_px`), directory SRAM KB, scheduler µs, execution µs per 1K shaded pixels, DRAM sector bandwidth proxy, and tile-boundary seam dB. |
+| **E3** | **Typed Jobs, Atomic Versioning, Budget Governor & Velocity Coarse Blur (`v0.5.0`)** | Does switching to full-screen `COARSE_4X4_AVG` / directional blur above $V_{\text{coarse}}$ via the closed-loop Budget Governor eliminate camera-cut voids, whip-pan mosaics, and intra-tile tearing? | Zero black voids or half-painted tile tearing on 100% cuts and 600°/sec whips; `0` deadline misses under stress spikes; convergence to `>= 36 dB` / `>= 98%` sharpness in `<= 25 ms` at 240 Hz. |
+| **E4** | **Smooth-pursuit vs. whip-pan perceptual calibration** | Where is the exact velocity threshold where coarse averaging turns from "natural retinal blur" into objectionable "TAA vaseline" during smooth pursuit? | Mapped curve across `10, 20, 40, 80, 180, 400 °/sec` (automated + blinded human A/B); tracked smooth-pursuit targets stay crisp while above-pursuit whips degrade cleanly. |
+| **E5** | **Small-move resampling audit: Chained warp vs. Anchor-pose vs. Surface-space cache** | Does persistent screen-space caching survive subtle drift (`0.5–3 px/refresh`) without progressive blur, or does a Surface-Space Atlas + High-Hz Visibility Buffer win? | Side-by-side edge sharpness retention after 60 drift frames, VRAM footprint (MB), and GPU pass time across all three caching structures. |
+| **E6** | **Decoupled multi-frequency layers (diffuse vs. specular vs. shadows)** | When shadows/GI run at `15–30 Hz` and visibility/specular at `120–240 Hz`, at what cadence mismatch does temporal phase detachment become visible? | Quantified GPU time saved vs. shadow-detachment pixel lag and glossy reflection error under translation and moving lights. |
+| **E7** | **Memory bandwidth & 1%-low stress audit** | Does the Tile µarch actually reduce **memory bandwidth** (not just shader ALU), or does persistent cache traffic at 240 Hz bottleneck power-constrained GPUs? | Measured DRAM bandwidth proxies (bytes read+written per displayed frame) and `p99` / worst-case frame times at `720p`, `1080p`, `1440p`, and `4K` across `stress = 0..64`. |
+| **E8** | **Equal-compute shootout against modern incumbents** | At the exact same GPU millisecond budget and display refresh, does our winning Tile µarch beat modern production baselines? | Head-to-head PSNR, SSIM, FovVideoVDP, convergence ms, and input-to-present latency vs.: **(A)** Native full render, **(B)** `50–67%` resolution + Temporal Upscaling + VRS + Late Warp, and **(C)** Surface-Space Cache + High-Hz Visibility Buffer. |
+| **E9** | **Silicon & hardware feasibility ledger** | Only *after* E1–E8 pass in software: which Tile µarch blocks truly merit fixed-function silicon vs. what standard D3D12 compute/Work Graphs already solve? | Data-backed microarchitecture report citing measured SRAM footprint, queue dispatch µs, wave occupancy, and bandwidth budgets—no unverified speedup calculators. |
 
 ---
 
