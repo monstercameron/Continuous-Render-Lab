@@ -329,6 +329,7 @@ int command_set(std::uint32_t pid, std::string_view key, std::string_view value)
         else if (value == "16x4") encoded = 4;
         else if (value == "8x16") encoded = 5;
         else if (value == "16x8") encoded = 6;
+        else if (value == "16x16h" || value == "hier_16x16") encoded = 7;
         else { std::cout << "{\"ok\":false,\"error\":\"invalid tile_shape\"}\n"; return 1; }
     } else if (key == "tile_budget" || key == "budget") {
         cmd = continuous_render_lab::ControlCommand::set_tile_budget_pct;

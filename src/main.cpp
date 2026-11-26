@@ -583,7 +583,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 return 0;
             }
             if (wparam == 'S') {
-                app->tile_shape = static_cast<continuous_render_lab::TileShape>((static_cast<int>(app->tile_shape) + 1) % 7);
+                app->tile_shape = static_cast<continuous_render_lab::TileShape>((static_cast<int>(app->tile_shape) + 1) % 8);
                 if (app->renderer) app->renderer->invalidate_cache();
                 return 0;
             }
@@ -692,7 +692,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     app->view = static_cast<continuous_render_lab::DiagnosticView>(std::clamp(val, 0, 3));
                     break;
                 case continuous_render_lab::ControlCommand::set_tile_shape:
-                    app->tile_shape = static_cast<continuous_render_lab::TileShape>(std::clamp(val, 0, 6));
+                    app->tile_shape = static_cast<continuous_render_lab::TileShape>(std::clamp(val, 0, 7));
                     if (app->renderer) app->renderer->invalidate_cache();
                     break;
                 case continuous_render_lab::ControlCommand::set_tile_budget_pct:

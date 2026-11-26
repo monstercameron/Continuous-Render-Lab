@@ -80,6 +80,7 @@ enum class TileShape : std::int32_t {
     strip_16x4 = 4,
     rect_8x16 = 5,
     rect_16x8 = 6,
+    hier_16x16 = 7,
 };
 
 enum class PacerMode : std::int32_t {
@@ -111,6 +112,7 @@ inline constexpr TileDimensions tile_dimensions_for_shape(TileShape shape) {
         case TileShape::strip_16x4: return TileDimensions{16u, 4u};
         case TileShape::rect_8x16: return TileDimensions{8u, 16u};
         case TileShape::rect_16x8: return TileDimensions{16u, 8u};
+        case TileShape::hier_16x16: return TileDimensions{16u, 16u};
         case TileShape::square_16x16:
         default: return TileDimensions{16u, 16u};
     }
@@ -124,6 +126,7 @@ inline constexpr const char* tile_shape_name(TileShape shape) {
         case TileShape::strip_16x4: return "16x4";
         case TileShape::rect_8x16: return "8x16";
         case TileShape::rect_16x8: return "16x8";
+        case TileShape::hier_16x16: return "16x16h";
         case TileShape::square_16x16:
         default: return "16x16";
     }

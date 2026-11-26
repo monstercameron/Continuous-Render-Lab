@@ -1161,7 +1161,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     tile_cb.motion_4d_extra[0] = config.snapshot.motion_4d.forward_foe_weight;
     tile_cb.motion_4d_extra[1] = config.snapshot.motion_4d.angular_speed_deg_s;
     tile_cb.motion_4d_extra[2] = static_cast<float>(static_cast<std::int32_t>(config.load_kind));
-    tile_cb.motion_4d_extra[3] = 0.0f;
+    tile_cb.motion_4d_extra[3] = (config.tile_shape == TileShape::hier_16x16) ? 1.0f : 0.0f;
 
     tile_cb.tile_grid_params[0] = tile_dims.width;
     tile_cb.tile_grid_params[1] = tile_dims.height;

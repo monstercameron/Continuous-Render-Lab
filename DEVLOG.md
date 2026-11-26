@@ -1,5 +1,15 @@
 # Development log
 
+## v0.7.0 — Phase E2: Linear thread flattening for non-square strips and Hierarchical `16×16` + `4×4` sub-tile dirty bitmasks (`16x16h`)
+
+- Completed the Phase `E2` Tile Size & Shape µarch upgrade (`shaders/tile_uarch.hlsl`, `src/runtime_state.h`, `src/renderer.cpp`, `src/main.cpp`, `src/cli.cpp`, `CMakeLists.txt`):
+  1. **Linear Thread Flattening (`tile_feeder_score_main`, `tile_execute_main`)**: replaced 2D `(lx += 8, ly += 8)` loops with linear `pix_i = local_linear; pix_i < tile_w * tile_h; pix_i += 64` indexing, eliminating 50% SIMD lane waste on `4×16` and `16×4` strips.
+  2. **Hierarchical `16×16` Macro-Tile + `16-bit` (`4×4`) Sub-Tile Dirty Bitmask (`TileShape::hier_16x16` / `16x16h`, hotkey `S`, CLI `set <pid> tile_shape 16x16h`)**: `tile_feeder_score_main` builds a wave-ORed `16-bit` (`4×4`) dirty bitmask packed into `tile_candidate_meta_uav` bits `0..15` (zero extra VRAM/SRAM), and `tile_execute_main` compacts only active dirty `4×4` sub-tiles across all 64 lanes (`100%` wave occupancy, skipping clean sub-tiles inside dirty macro-tiles).
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, and full 8-shape Phase `E2` sweep on **NVIDIA RTX Spark N1X** (`1280×720`, unlocked peak clocks, real PBR + 3 soft-shadow lights + 5-tap AO, `18%` budget):
+  - **`4×16` strip flattening win**: dropped from `859.6 µs` (`E=285 µs`) to **`328.4 µs`** (`E=25 µs`) in `slow_object` and **`331.6 µs`** (`E=31 µs`) in `full_motion_4d` (**`2.59×` speedup**).
+  - **`16x16h` hierarchical sub-tile win**: achieved the **lowest invalidation amplification of all 8 shapes** (`1.09×` in `slow_object`, `8,192` shaded px vs. `10,240` for `16×16` and `14,336` for `32×32`), cutting Execute time **`1.53×`** (`84 → 55 µs`) in `slow_object` and **`1.58×`** (`134 → 85 µs`, `493.4 µs` total) in `full_motion_4d` while keeping directory SRAM at **`84.4 KB`** (`4×` smaller than `8×8`).
+  - `8×8` remained fastest in `slow_object` (`300.6 µs`, `amp=1.19×`, `337.5 KB` SRAM), while `32×32` was slowest (`701–872 µs`, `amp=1.92×`, only `165` workgroups under-filling SMs).
+
 ## v0.6.1 — Deterministic ground-truth reference PSNR and tile-boundary seam evaluation harness
 
 - Added `scripts/run_quality_harness.py` (zero-dependency `Pillow` + deterministic CLI `fixed_dt_us=8333` + `reset` + `step N` + `capture`) comparing exact same-timestamp `18%`-budget Tile µarch frames against `100%` fullscreen unblurred ground-truth reference frames (`overlay=off`, `tile_grid=off`).

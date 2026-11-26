@@ -48,6 +48,9 @@ groupshared uint g_uncached_count;
 groupshared uint g_softened_count;
 groupshared uint g_max_blur_debt;
 groupshared uint g_max_light_urgency;
+groupshared uint g_subtile_dirty_mask;
+groupshared uint g_active_subtiles[16];
+groupshared uint g_active_subtile_count;
 
 float box_distance(float3 world_position, float3 half_size) {
     float3 offset = abs(world_position) - half_size;
@@ -625,6 +628,7 @@ void tile_feeder_score_main(
         g_softened_count = 0u;
         g_max_blur_debt = 0u;
         g_max_light_urgency = 0u;
+        g_subtile_dirty_mask = 0u;
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -676,14 +680,17 @@ void tile_feeder_score_main(
     uint local_max_age = 0u;
     uint local_max_blur = 0u;
     uint local_max_light_urg = 0u;
+    uint local_subtile_mask = 0u;
 
-    for (uint ly = group_thread_id.y; ly < tile_h; ly += 8u) {
-        for (uint lx = group_thread_id.x; lx < tile_w; lx += 8u) {
-            uint px = tile_origin_x + lx;
-            uint py = tile_origin_y + ly;
-            if (px >= viewport_width || py >= viewport_height) {
-                continue;
-            }
+    uint tile_pixels = tile_w * tile_h;
+    for (uint pix_i = local_linear; pix_i < tile_pixels; pix_i += 64u) {
+        uint lx = pix_i % tile_w;
+        uint ly = pix_i / tile_w;
+        uint px = tile_origin_x + lx;
+        uint py = tile_origin_y + ly;
+        if (px >= viewport_width || py >= viewport_height) {
+            continue;
+        }
 
             float2 current_uv = (float2((float)px, (float)py) + 0.5) * inv_viewport;
             float2 ndc = float2(current_uv.x * 2.0 - 1.0, 1.0 - current_uv.y * 2.0);
@@ -893,6 +900,10 @@ void tile_feeder_score_main(
 
                 if (!cache_hit) {
                     local_dirty += 1u;
+                    uint sub_idx = ((ly >> 2u) << 2u) | (lx >> 2u);
+                    if (sub_idx < 16u) {
+                        local_subtile_mask |= (1u << sub_idx);
+                    }
                 }
                 if (pixel_disoccluded) {
                     local_disoccl += 1u;
@@ -939,7 +950,6 @@ void tile_feeder_score_main(
             out_depth_uav[uint2(px, py)] = linear_view_depth;
             out_vis_uav[uint2(px, py)] = pack_vis(mat_id, pixel_age, pixel_blur_debt);
             out_color_uav[uint2(px, py)] = float4(cached_color, 1.0);
-        }
     }
 
     uint wave_dirty = WaveActiveSum(local_dirty);
@@ -952,6 +962,7 @@ void tile_feeder_score_main(
     uint wave_max_age = WaveActiveMax(local_max_age);
     uint wave_max_blur = WaveActiveMax(local_max_blur);
     uint wave_max_light_urg = WaveActiveMax(local_max_light_urg);
+    uint wave_subtile_mask = WaveActiveBitOr(local_subtile_mask);
     if (WaveIsFirstLane()) {
         uint unused_prev;
         if (wave_dirty > 0u) InterlockedAdd(g_dirty_pixel_count, wave_dirty, unused_prev);
@@ -964,6 +975,7 @@ void tile_feeder_score_main(
         if (wave_max_age > 0u) InterlockedMax(g_max_age_in_tile, wave_max_age, unused_prev);
         if (wave_max_blur > 0u) InterlockedMax(g_max_blur_debt, wave_max_blur, unused_prev);
         if (wave_max_light_urg > 0u) InterlockedMax(g_max_light_urgency, wave_max_light_urg, unused_prev);
+        if (wave_subtile_mask > 0u) InterlockedOr(g_subtile_dirty_mask, wave_subtile_mask, unused_prev);
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -1074,7 +1086,8 @@ void tile_feeder_score_main(
                 }
             }
             bool is_leading = full_camera_moving ? (leading_alignment > 0.25) : (has_uncached || g_dirty_pixel_count > 0u);
-            tile_candidate_meta_uav[tile_id] = 0x80000000u | (bucket << 24u) | (p8 << 16u) | (is_leading ? 1u : 0u);
+            uint sub_mask = (g_subtile_dirty_mask != 0u) ? (g_subtile_dirty_mask & 0xFFFFu) : 0xFFFFu;
+            tile_candidate_meta_uav[tile_id] = 0x80000000u | (bucket << 24u) | ((is_leading ? 1u : 0u) << 23u) | sub_mask;
             tile_indirect_args_uav.InterlockedAdd(64u + bucket * 4u, 1u, unused_val);
             tile_state = 1u;
         } else if (tile_is_trailing_starved) {
@@ -1139,7 +1152,7 @@ void tile_queue_admit_main(uint3 dispatch_thread_id : SV_DispatchThreadID) {
     }
 
     uint bucket = (meta >> 24u) & 7u;
-    bool is_leading = (meta & 1u) != 0u;
+    bool is_leading = ((meta >> 23u) & 1u) != 0u;
 
     uint bucket_start = 0u;
     [unroll]
@@ -1199,46 +1212,78 @@ void tile_execute_main(
     float3 camera_up = camera_up_rcp_width.xyz;
     float3 camera_forward = camera_forward_rcp_height.xyz;
 
-    uint local_shaded = 0u;
-
-    for (uint ly = group_thread_id.y; ly < tile_h; ly += 8u) {
-        for (uint lx = group_thread_id.x; lx < tile_w; lx += 8u) {
-            uint px = tile_origin_x + lx;
-            uint py = tile_origin_y + ly;
-            if (px >= viewport_width || py >= viewport_height) {
-                continue;
+    uint local_linear = group_thread_id.y * 8u + group_thread_id.x;
+    bool hier_subtile_mode = (motion_4d_extra.w > 0.5) && (tile_w == 16u) && (tile_h == 16u);
+    if (hier_subtile_mode) {
+        if (local_linear == 0u) {
+            uint tile_id = tile_y * tile_grid_params.z + tile_x;
+            uint sub_mask = tile_candidate_meta_uav[tile_id] & 0xFFFFu;
+            if (sub_mask == 0u) {
+                sub_mask = 0xFFFFu;
             }
-            local_shaded += 1u;
-
-            uint vis_word = out_vis_uav[uint2(px, py)];
-            uint mat_id = vis_word & 255u;
-            if (mat_id == 0u) {
-                out_color_uav[uint2(px, py)] = float4(0.035, 0.055, 0.07, 1.0);
-                out_vis_uav[uint2(px, py)] = pack_vis(0u, 0u, 0u);
-                continue;
+            uint cnt = 0u;
+            [unroll]
+            for (uint sb = 0u; sb < 16u; ++sb) {
+                if ((sub_mask & (1u << sb)) != 0u) {
+                    g_active_subtiles[cnt] = sb;
+                    cnt += 1u;
+                }
             }
-
-            float linear_view_depth = out_depth_uav[uint2(px, py)];
-            float2 current_uv = (float2((float)px, (float)py) + 0.5) * inv_viewport;
-            float2 ndc = float2(current_uv.x * 2.0 - 1.0, 1.0 - current_uv.y * 2.0);
-            float3 world_position = camera_position
-                + camera_right * (ndc.x * camera_right_tan_x.w * linear_view_depth)
-                + camera_up * (ndc.y * camera_position_tan_y.w * linear_view_depth)
-                + camera_forward * linear_view_depth;
-
-            float3 to_hit = world_position - camera_position;
-            float distance_travelled = length(to_hit);
-            float shadow_jitter = frac(52.9829189 * frac(dot(float2((float)px, (float)py), float2(0.06711056, 0.00583715))));
-            float3 shaded = evaluate_pbr_shading(world_position, camera_position, distance_travelled, mat_id, ball_center, linear_view_depth, shadow_jitter);
-            if (load_iters > 0u) {
-                float3 n_stress = (load_kind == 1u) ? surface_normal(world_position, ball_center) : float3(0.0, 1.0, 0.0);
-                shaded += synthetic_stress_modulation(world_position, n_stress, ball_center, current_uv, load_iters, load_kind);
-            }
-
-            float3 tonemapped = aces_tonemap(shaded);
-            out_color_uav[uint2(px, py)] = float4(tonemapped, 1.0);
-            out_vis_uav[uint2(px, py)] = pack_vis(mat_id, 0u, 0u);
+            g_active_subtile_count = cnt;
         }
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    uint local_shaded = 0u;
+    uint total_exec_pixels = hier_subtile_mode ? (g_active_subtile_count * 16u) : (tile_w * tile_h);
+
+    for (uint pix_i = local_linear; pix_i < total_exec_pixels; pix_i += 64u) {
+        uint lx = 0u;
+        uint ly = 0u;
+        if (hier_subtile_mode) {
+            uint sub_id = g_active_subtiles[pix_i >> 4u];
+            uint sub_px = pix_i & 15u;
+            lx = (sub_id & 3u) * 4u + (sub_px & 3u);
+            ly = (sub_id >> 2u) * 4u + (sub_px >> 2u);
+        } else {
+            lx = pix_i % tile_w;
+            ly = pix_i / tile_w;
+        }
+        uint px = tile_origin_x + lx;
+        uint py = tile_origin_y + ly;
+        if (px >= viewport_width || py >= viewport_height) {
+            continue;
+        }
+        local_shaded += 1u;
+
+        uint vis_word = out_vis_uav[uint2(px, py)];
+        uint mat_id = vis_word & 255u;
+        if (mat_id == 0u) {
+            out_color_uav[uint2(px, py)] = float4(0.035, 0.055, 0.07, 1.0);
+            out_vis_uav[uint2(px, py)] = pack_vis(0u, 0u, 0u);
+            continue;
+        }
+
+        float linear_view_depth = out_depth_uav[uint2(px, py)];
+        float2 current_uv = (float2((float)px, (float)py) + 0.5) * inv_viewport;
+        float2 ndc = float2(current_uv.x * 2.0 - 1.0, 1.0 - current_uv.y * 2.0);
+        float3 world_position = camera_position
+            + camera_right * (ndc.x * camera_right_tan_x.w * linear_view_depth)
+            + camera_up * (ndc.y * camera_position_tan_y.w * linear_view_depth)
+            + camera_forward * linear_view_depth;
+
+        float3 to_hit = world_position - camera_position;
+        float distance_travelled = length(to_hit);
+        float shadow_jitter = frac(52.9829189 * frac(dot(float2((float)px, (float)py), float2(0.06711056, 0.00583715))));
+        float3 shaded = evaluate_pbr_shading(world_position, camera_position, distance_travelled, mat_id, ball_center, linear_view_depth, shadow_jitter);
+        if (load_iters > 0u) {
+            float3 n_stress = (load_kind == 1u) ? surface_normal(world_position, ball_center) : float3(0.0, 1.0, 0.0);
+            shaded += synthetic_stress_modulation(world_position, n_stress, ball_center, current_uv, load_iters, load_kind);
+        }
+
+        float3 tonemapped = aces_tonemap(shaded);
+        out_color_uav[uint2(px, py)] = float4(tonemapped, 1.0);
+        out_vis_uav[uint2(px, py)] = pack_vis(mat_id, 0u, 0u);
     }
 
     uint wave_shaded = WaveActiveSum(local_shaded);
