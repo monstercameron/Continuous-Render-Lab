@@ -1,5 +1,25 @@
 # Development log
 
+## v0.3.0 — Auto-Calibrated `%`-of-Deadline Load Controller (`alu` & `ray_bw`), `F1–F5` presets, and `1%–150%` scaling proof
+
+- Added a two-point peak-boost **Auto-Calibrated `%`-of-Deadline Load Controller** (`LoadCalibrator` in `src/main.cpp`), dual load models in `shaders/tile_uarch.hlsl` (`alu` compute math vs. `ray_bw` 12-step multi-ray AO/shadow marches + `prev_color`/`prev_depth` texture fetches), hotkeys (`F1–F5` for `1%/25%/50%/99%/150%`, `K` to switch `alu`/`ray_bw`), CLI controls (`set <pid> load_pct`, `set <pid> load_kind`, `calibrate <pid>`, `resize <pid> <w> <h>`), and automated benchmark script `scripts/run_load_scaling_sweep.ps1`.
+- Engineering surprise caught and solved during calibration:
+  - Initial `iters=0` vs. `probe` calibration under 120 Hz deadline pacing mis-estimated slope by `~2.5×` because the RTX Spark N1X stayed in low-power idle clocks at `iters=0` (`769 µs` vs. `265 µs` boosted) and boosted ~3× only under heavy load. Switching calibration to unpaced **two-point high-load slope calibration** (`high_iters` first to lock peak boost P-state, then `mid_iters`) locked clean linear calibration (`alu`: `2,589 µs/kiter`; `ray_bw`: `3,852 µs/kiter`).
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, and full `1% / 25% / 50% / 99% / 150%` scaling sweep on **NVIDIA RTX Spark N1X** (`1280×720`, `16×16` tiles, `120 Hz` `8.33 ms` target):
+  - **`alu` (`1% → 150%`)**:
+    - `1%` (`0` iters): Fullscreen `264.7 µs` vs. `4D Lead 18%` `271.1 µs` (`0.98×` — slight zero-load penalty) vs. `Slow` `243.1 µs` (`1.09×`).
+    - `25%`: Full `1,604.6 µs` vs. `4D Lead` `537.5 µs` (`2.99×`) vs. `Diff` `407.6 µs` (`3.94×`) vs. `Slow` `340.4 µs` (`4.71×`).
+    - `50%`: Full `3,096.6 µs` vs. `4D Lead` `439.3 µs` (`7.05×`) vs. `Diff` `492.1 µs` (`6.29×`) vs. `Slow` `434.3 µs` (`7.13×`).
+    - `99%`: Full `5,742.6 µs` vs. `4D Lead` `1,015.9 µs` (`5.65×`) vs. `Diff` `798.2 µs` (`7.19×`) vs. `Slow` `621.0 µs` (`9.25×`).
+    - `150%`: Full `9,230.9 µs` (exceeds `8.33 ms`) vs. `4D Lead` `1,640.9 µs` (`5.63×`) vs. `Diff` `1,040.1 µs` (`8.87×`) vs. `Slow` `829.3 µs` (`11.13×`).
+  - **`ray_bw` (multi-ray + texture bandwidth, `1% → 150%`)**:
+    - `1%`: Full `270.4 µs` vs. `4D Lead` `297.5 µs` (`0.91×` — confirms zero-load penalty) vs. `Diff` `299.9 µs` (`0.90×`).
+    - `25%`: Full `2,432.7 µs` vs. `4D Lead` `626.3 µs` (`3.88×`) vs. `Diff` `508.4 µs` (`4.79×`) vs. `Slow` `439.2 µs` (`5.54×`).
+    - `50%`: Full `4,211.6 µs` vs. `4D Lead` `1,235.6 µs` (`3.41×`) vs. `Diff` `743.4 µs` (`5.67×`) vs. `Slow` `597.2 µs` (`7.05×`).
+    - `99%`: Full `9,282.9 µs` (breaks `8.33 ms`) vs. `4D Lead` `2,534.9 µs` (`3.66×`) vs. `Diff` `1,124.4 µs` (`8.26×`) vs. `Slow` `991.3 µs` (`9.36×`).
+    - `150%`: Full `11,645.6 µs` vs. `4D Lead` `3,048.1 µs` (`3.82×`) vs. `Diff` `1,743.5 µs` (`6.68×`) vs. `Slow` `1,362.0 µs` (`8.55×`).
+  - **`120 Hz` Deadline-Paced Overload Proof (`ray_bw 150%`)**: Fullscreen collapsed to **`67.0 FPS`** (`14,933 µs`), while **`4D Leading-Edge (18%)`** held **`120.0 FPS`** (`8,332 µs`).
+
 ## v0.2.2 — Add live Fullscreen vs. Persistent Cache toggle (`U` / `cache_reuse`) and apples-to-apples GPU scaling sweep
 
 - Added `cache_reuse` toggle (`U` hotkey and CLI `set <pid> cache_reuse on|off`) across `src/runtime_state.h`, `src/renderer.h`, `src/renderer.cpp`, `src/main.cpp`, `src/cli.cpp`, and `README.md` so 100% fullscreen (`3,600 / 3,600` tiles) updates can be benchmarked directly against persistent diff-only and 4D leading-edge modes on the same pipeline.

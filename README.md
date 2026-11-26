@@ -4,9 +4,9 @@ A Direct3D 12 rendering experiment investigating **display-driven, asynchronous,
 
 Read [experiment-plan.md](experiment-plan.md) for the falsification-first experiment plan, [research.md](research.md) for the 9-block Tile µarch, tile size/shape matrix, and vision-science grounding, and [test-scene.md](test-scene.md) for the Continuity Lab design. [AGENTS.md](AGENTS.md) records the engineering, zero-comment, SemVer, CLI, and measurement rules. See [DEVLOG.md](DEVLOG.md) for development history.
 
-## Current baseline (`v0.2.0`)
+## Current baseline (`v0.3.0`)
 
-Interactive **4D Tile µarch Demo** implementing the core GPU tile pipeline in Shader Model 6.0 (`shaders/tile_uarch.hlsl` + `shaders/present.hlsl`) with live controls and full CLI observability:
+Interactive **4D Tile µarch Demo** implementing the core GPU tile pipeline in Shader Model 6.0 (`shaders/tile_uarch.hlsl` + `shaders/present.hlsl`) with live controls, an **Auto-Calibrated `%`-of-Deadline Load Controller** (`alu` and `ray_bw`), and full CLI observability:
 - **3-Pass GPU Tile µarch Pipeline**:
   1. `tile_feeder_score_cs.cso` — Front-End Feeder, ping-pong persistent cache reprojection (Catmull-Rom + velocity directional blur + `4×4` coarse fallback), Tile State Directory (`R32G32_UINT`), and **4-Dimension Priority Scorer** (`E` Error, `G` Shifted Leading-Edge Gaze, `L` Expected Screen Lifetime / Cache ROI, `T` Temporal/Deceleration Urgency).
   2. `tile_queue_admit_cs.cso` — 8-bin GPU Priority-Bucketed Queue with Morton Z-order spatial coalescing, deadline cap eviction, trailing-edge starvation, and GPU `ExecuteIndirect` argument emission.
@@ -19,6 +19,8 @@ Interactive **4D Tile µarch Demo** implementing the core GPU tile pipeline in S
   - `B`: cycle tile admission budget (`18%`, `25%`, `10%`, `5%`, `50%`, `100%`).
   - `L`: toggle Leading-Edge 4D prioritization on/off (A/B compare!).
   - `U`: toggle Persistent Cache Reuse on/off (`off` forces 100% fullscreen update every refresh for live perf/quality A/B!).
+  - `F1`–`F5`: auto-calibrated **`1%`, `25%`, `50%`, `99%`, `150%` (overload)** load presets calibrated against your monitor's exact refresh deadline.
+  - `K`: toggle load model between `alu` (compute math) and `ray_bw` (multi-ray ambient occlusion/shadow marches + texture bandwidth fetches) and auto-recalibrate.
   - `F`: toggle Coarse Velocity Blur fallback on/off.
   - `O`: toggle 2D HUD + frametime graph. `P`: pause. `R`: reset. `-`/`=`: synthetic shader stress. `WASD`/`Q`/`E` + Arrow keys / Mouse drag / Right-click (`M`): manual camera.
 
@@ -40,7 +42,10 @@ cmake --build build --config Release
 ./build/Release/continuous_render_cli.exe trace <pid> 64
 ./build/Release/continuous_render_cli.exe toggle <pid>
 ./build/Release/continuous_render_cli.exe set <pid> scenario full_motion_4d
+./build/Release/continuous_render_cli.exe set <pid> load_kind ray_bw
+./build/Release/continuous_render_cli.exe set <pid> load_pct 99
 ./build/Release/continuous_render_cli.exe set <pid> tile_shape 4x16
 ./build/Release/continuous_render_cli.exe set <pid> view dims_split
 ./build/Release/continuous_render_cli.exe stop <pid>
+./scripts/run_load_scaling_sweep.ps1
 ```

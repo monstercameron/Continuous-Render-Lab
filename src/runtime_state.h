@@ -37,6 +37,15 @@ enum class ControlCommand : WPARAM {
     capture_frame = 17,
     toggle_motion_demo = 18,
     set_cache_reuse = 19,
+    set_load_pct = 20,
+    set_load_kind = 21,
+    calibrate_load = 22,
+    resize_window = 23,
+};
+
+enum class LoadKind : std::int32_t {
+    alu = 0,
+    ray_bw = 1,
 };
 
 enum class DemoScenario : std::int32_t {
@@ -138,6 +147,14 @@ inline constexpr const char* diagnostic_view_name(DiagnosticView view) {
     }
 }
 
+inline constexpr const char* load_kind_name(LoadKind kind) {
+    switch (kind) {
+        case LoadKind::ray_bw: return "ray_bw";
+        case LoadKind::alu:
+        default: return "alu";
+    }
+}
+
 inline constexpr const char* pacer_mode_name(PacerMode mode) {
     switch (mode) {
         case PacerMode::vsync_only: return "vsync_only";
@@ -206,6 +223,13 @@ struct RuntimeState {
     std::int32_t leading_edge_enabled;
     std::int32_t cache_reuse_enabled;
     std::int32_t stress_level;
+    std::int32_t load_pct;
+    std::int32_t load_kind;
+    std::int32_t load_calibrated;
+    std::int32_t load_calibrating;
+    std::uint32_t resolved_load_iters;
+    std::int64_t calibrated_base_us;
+    std::int32_t calibrated_us_per_kiter;
     std::int32_t overlay_enabled;
     std::int32_t vsync_enabled;
     std::int32_t pacer_mode;

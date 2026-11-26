@@ -82,11 +82,12 @@ int print_help() {
     std::cout
         << "{\"ok\":true,\"schema_version\":2,\"app\":\"continuous_render_cli\",\"version\":\""
         << CONTINUOUS_RENDER_VERSION
-        << "\",\"commands\":[\"help\",\"version\",\"capabilities\",\"start\",\"instances\",\"status\",\"trace\",\"set\",\"toggle\",\"pause\",\"resume\",\"reset\",\"step\",\"capture\",\"stop\"],"
+        << "\",\"commands\":[\"help\",\"version\",\"capabilities\",\"start\",\"instances\",\"status\",\"trace\",\"set\",\"toggle\",\"calibrate\",\"resize\",\"pause\",\"resume\",\"reset\",\"step\",\"capture\",\"stop\"],"
         << "\"set_keys\":{\"scenario\":[\"slow_object\",\"full_motion_4d\",\"pan_right\",\"pan_left\",\"tilt_up\",\"tilt_down\",\"forward_foe\",\"manual\"],"
         << "\"view\":[\"tiles_4d\",\"final\",\"priority_4d\",\"dims_split\"],"
         << "\"tile_shape\":[\"16x16\",\"8x8\",\"32x32\",\"4x16\",\"16x4\",\"8x16\",\"16x8\"],"
         << "\"tile_budget\":\"1..100\",\"coarse_blur\":[\"on\",\"off\"],\"leading_edge\":[\"on\",\"off\"],\"cache_reuse\":[\"on\",\"off\"],"
+        << "\"load_pct\":\"0..300\",\"load_kind\":[\"alu\",\"ray_bw\"],"
         << "\"stress\":\"0..64\",\"overlay\":[\"on\",\"off\"],\"vsync\":[\"on\",\"off\"],"
         << "\"pacer\":[\"deadline\",\"vsync_only\",\"unlocked\"],\"target_fps\":\"0..500\",\"fixed_dt_us\":\"0..100000\"}}\n";
     return 0;
@@ -202,6 +203,14 @@ int command_status(std::uint32_t pid) {
         << ",\"coarse_blur\":" << (std::atomic_ref<const std::int32_t>(s->coarse_blur_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"leading_edge\":" << (std::atomic_ref<const std::int32_t>(s->leading_edge_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"cache_reuse\":" << (std::atomic_ref<const std::int32_t>(s->cache_reuse_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"load\":{\"pct\":" << std::atomic_ref<const std::int32_t>(s->load_pct).load(std::memory_order_acquire)
+        << ",\"kind\":\"" << continuous_render_lab::load_kind_name(static_cast<continuous_render_lab::LoadKind>(std::atomic_ref<const std::int32_t>(s->load_kind).load(std::memory_order_acquire))) << "\""
+        << ",\"calibrated\":" << (std::atomic_ref<const std::int32_t>(s->load_calibrated).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"calibrating\":" << (std::atomic_ref<const std::int32_t>(s->load_calibrating).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"iters\":" << std::atomic_ref<const std::uint32_t>(s->resolved_load_iters).load(std::memory_order_acquire)
+        << ",\"base_us\":" << std::atomic_ref<const std::int64_t>(s->calibrated_base_us).load(std::memory_order_acquire)
+        << ",\"us_per_kiter\":" << std::atomic_ref<const std::int32_t>(s->calibrated_us_per_kiter).load(std::memory_order_acquire) << "}"
+        << ",\"missed_deadlines\":" << std::atomic_ref<const std::int64_t>(s->missed_deadline_count).load(std::memory_order_acquire)
         << ",\"directory_sram_bytes\":" << std::atomic_ref<const std::uint32_t>(s->directory_sram_bytes).load(std::memory_order_acquire)
         << ",\"motion_4d\":{\"lead_dir_x\":" << (std::atomic_ref<const std::int32_t>(s->lead_dir_x_milli).load(std::memory_order_acquire) * 0.001)
         << ",\"lead_dir_y\":" << (std::atomic_ref<const std::int32_t>(s->lead_dir_y_milli).load(std::memory_order_acquire) * 0.001)
@@ -324,6 +333,14 @@ int command_set(std::uint32_t pid, std::string_view key, std::string_view value)
     } else if (key == "cache_reuse") {
         cmd = continuous_render_lab::ControlCommand::set_cache_reuse;
         encoded = (value == "on" || value == "1") ? 1 : 0;
+    } else if (key == "load_pct") {
+        cmd = continuous_render_lab::ControlCommand::set_load_pct;
+        encoded = std::stoi(std::string(value));
+    } else if (key == "load_kind") {
+        cmd = continuous_render_lab::ControlCommand::set_load_kind;
+        if (value == "alu") encoded = 0;
+        else if (value == "ray_bw") encoded = 1;
+        else { std::cout << "{\"ok\":false,\"error\":\"invalid load_kind\"}\n"; return 1; }
     } else if (key == "stress") {
         cmd = continuous_render_lab::ControlCommand::set_stress_level;
         encoded = std::stoi(std::string(value));
@@ -389,6 +406,28 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::cout << "{\"ok\":true,\"action\":\"toggle\"}\n";
+        return 0;
+    }
+    if (command == "calibrate") {
+        if (!send_control(pid, continuous_render_lab::ControlCommand::calibrate_load, 0)) {
+            std::cout << "{\"ok\":false,\"error\":\"instance not found\"}\n";
+            return 1;
+        }
+        std::cout << "{\"ok\":true,\"action\":\"calibrate\"}\n";
+        return 0;
+    }
+    if (command == "resize") {
+        if (argc < 5) {
+            std::cout << "{\"ok\":false,\"error\":\"usage: resize <pid> <width> <height>\"}\n";
+            return 1;
+        }
+        const int w = std::clamp(std::stoi(argv[3]), 320, 3840);
+        const int h = std::clamp(std::stoi(argv[4]), 240, 2160);
+        if (!send_control(pid, continuous_render_lab::ControlCommand::resize_window, (w << 16) | (h & 0xFFFF))) {
+            std::cout << "{\"ok\":false,\"error\":\"instance not found\"}\n";
+            return 1;
+        }
+        std::cout << "{\"ok\":true,\"action\":\"resize\",\"width\":" << w << ",\"height\":" << h << "}\n";
         return 0;
     }
     if (command == "pause") {

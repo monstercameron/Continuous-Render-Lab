@@ -58,7 +58,8 @@ struct RenderFrameConfig {
     TileShape tile_shape = TileShape::square_16x16;
     DiagnosticView diagnostic_view = DiagnosticView::tiles_4d;
     std::int32_t tile_budget_pct = 18;
-    std::int32_t stress_level = 0;
+    std::uint32_t shader_load_iters = 0;
+    LoadKind load_kind = LoadKind::alu;
     bool coarse_blur_enabled = true;
     bool leading_edge_enabled = true;
     bool cache_reuse_enabled = true;

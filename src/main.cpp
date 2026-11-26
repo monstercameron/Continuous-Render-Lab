@@ -87,6 +87,13 @@ public:
         bool leading_edge_enabled,
         bool cache_reuse_enabled,
         std::int32_t stress_level,
+        std::int32_t load_pct,
+        continuous_render_lab::LoadKind load_kind,
+        bool load_calibrated,
+        bool load_calibrating,
+        std::uint32_t resolved_load_iters,
+        std::int64_t calibrated_base_us,
+        std::int32_t calibrated_us_per_kiter,
         bool overlay_enabled,
         bool vsync_enabled,
         continuous_render_lab::PacerMode pacer_mode,
@@ -105,6 +112,13 @@ public:
         std::atomic_ref<std::int32_t>(state_->leading_edge_enabled).store(leading_edge_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->cache_reuse_enabled).store(cache_reuse_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->stress_level).store(stress_level, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->load_pct).store(load_pct, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->load_kind).store(static_cast<std::int32_t>(load_kind), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->load_calibrated).store(load_calibrated ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->load_calibrating).store(load_calibrating ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::uint32_t>(state_->resolved_load_iters).store(resolved_load_iters, std::memory_order_release);
+        std::atomic_ref<std::int64_t>(state_->calibrated_base_us).store(calibrated_base_us, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->calibrated_us_per_kiter).store(calibrated_us_per_kiter, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->overlay_enabled).store(overlay_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->vsync_enabled).store(vsync_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->pacer_mode).store(static_cast<std::int32_t>(pacer_mode), std::memory_order_release);
@@ -197,16 +211,100 @@ private:
     continuous_render_lab::RuntimeState* state_ = nullptr;
 };
 
+struct LoadCalibrator {
+    bool active = false;
+    bool calibrated = false;
+    int stage = 0;
+    int stage_frames = 0;
+    double sum_mid_us = 0.0;
+    int mid_samples = 0;
+    double sum_high_us = 0.0;
+    int high_samples = 0;
+    std::uint32_t mid_iters = 2000u;
+    std::uint32_t high_iters = 4500u;
+    double base_us = 240.0;
+    double us_per_iter = 2.0;
+
+    void start(continuous_render_lab::LoadKind kind) {
+        active = true;
+        calibrated = false;
+        stage = 0;
+        stage_frames = 0;
+        sum_mid_us = 0.0;
+        mid_samples = 0;
+        sum_high_us = 0.0;
+        high_samples = 0;
+        if (kind == continuous_render_lab::LoadKind::ray_bw) {
+            mid_iters = 192u;
+            high_iters = 480u;
+        } else {
+            mid_iters = 2000u;
+            high_iters = 4500u;
+        }
+    }
+
+    std::uint32_t current_probe_iters() const {
+        return (stage == 0) ? high_iters : mid_iters;
+    }
+
+    void observe_sample(std::int64_t total_gpu_us) {
+        if (!active || total_gpu_us < 0) return;
+        stage_frames += 1;
+        if (stage == 0) {
+            if (stage_frames >= 8) {
+                sum_high_us += static_cast<double>(total_gpu_us);
+                high_samples += 1;
+            }
+            if (high_samples >= 6) {
+                stage = 1;
+                stage_frames = 0;
+            }
+        } else {
+            if (stage_frames >= 5) {
+                sum_mid_us += static_cast<double>(total_gpu_us);
+                mid_samples += 1;
+            }
+            if (mid_samples >= 6) {
+                const double high_us = sum_high_us / static_cast<double>(std::max(high_samples, 1));
+                const double mid_us = sum_mid_us / static_cast<double>(std::max(mid_samples, 1));
+                const double iter_span = static_cast<double>(high_iters - mid_iters);
+                us_per_iter = std::max((high_us - mid_us) / iter_span, 0.05);
+                base_us = std::clamp(mid_us - us_per_iter * static_cast<double>(mid_iters), 150.0, 800.0);
+                calibrated = true;
+                active = false;
+            }
+        }
+    }
+
+    std::uint32_t resolve_iters(std::int32_t load_pct, std::int64_t target_period_us, std::int32_t legacy_stress) const {
+        if (load_pct <= 0) {
+            return static_cast<std::uint32_t>(std::max(0, legacy_stress) * 40);
+        }
+        if (!calibrated) {
+            return 0u;
+        }
+        const double target_us = static_cast<double>(target_period_us) * (static_cast<double>(load_pct) / 100.0);
+        if (target_us <= base_us) {
+            return 0u;
+        }
+        const double needed = (target_us - base_us) / us_per_iter;
+        return static_cast<std::uint32_t>(std::clamp(std::llround(needed), 0LL, 250000LL));
+    }
+};
+
 struct AppContext {
     continuous_render_lab::SceneSimulation simulation;
     continuous_render_lab::FramePacer pacer;
+    LoadCalibrator calibrator;
     continuous_render_lab::Renderer* renderer = nullptr;
     RuntimeStatePublisher* publisher = nullptr;
     HWND window = nullptr;
     continuous_render_lab::DiagnosticView view = continuous_render_lab::DiagnosticView::tiles_4d;
     continuous_render_lab::TileShape tile_shape = continuous_render_lab::TileShape::square_16x16;
+    continuous_render_lab::LoadKind load_kind = continuous_render_lab::LoadKind::alu;
     std::int32_t tile_budget_pct = 18;
     std::int32_t stress_level = 0;
+    std::int32_t load_pct = 0;
     std::int32_t fixed_dt_us = 0;
     std::int32_t pending_step_frames = 0;
     std::uint32_t pending_capture_tag = 0;
@@ -298,6 +396,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 if (w >= 160u && h >= 120u) {
                     app->renderer->resize(w, h);
                     app->resize_count += 1;
+                    app->calibrator.calibrated = false;
+                    if (app->load_pct > 0) {
+                        app->calibrator.start(app->load_kind);
+                    }
                     if (app->publisher) {
                         app->publisher->record_event(continuous_render_lab::RuntimeEventType::swap_chain_resized, 0, static_cast<std::int32_t>(w));
                     }
@@ -392,6 +494,21 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 if (app->renderer) app->renderer->invalidate_cache();
                 return 0;
             }
+            if (wparam == 'K') {
+                app->load_kind = (app->load_kind == continuous_render_lab::LoadKind::alu)
+                    ? continuous_render_lab::LoadKind::ray_bw
+                    : continuous_render_lab::LoadKind::alu;
+                app->calibrator.start(app->load_kind);
+                return 0;
+            }
+            if (wparam == VK_F1 || wparam == VK_F2 || wparam == VK_F3 || wparam == VK_F4 || wparam == VK_F5) {
+                static constexpr std::int32_t k_presets[5] = {1, 25, 50, 99, 150};
+                app->load_pct = k_presets[wparam - VK_F1];
+                if (!app->calibrator.calibrated && !app->calibrator.active) {
+                    app->calibrator.start(app->load_kind);
+                }
+                return 0;
+            }
             if (wparam == 'O') {
                 app->overlay_enabled = !app->overlay_enabled;
                 return 0;
@@ -462,8 +579,30 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     if (app->renderer) app->renderer->invalidate_cache();
                     break;
                 case continuous_render_lab::ControlCommand::set_stress_level:
+                    app->load_pct = 0;
                     app->stress_level = std::clamp(val, 0, continuous_render_lab::max_stress_level);
                     break;
+                case continuous_render_lab::ControlCommand::set_load_pct:
+                    app->load_pct = std::clamp(val, 0, 300);
+                    if (app->load_pct > 0 && !app->calibrator.calibrated && !app->calibrator.active) {
+                        app->calibrator.start(app->load_kind);
+                    }
+                    break;
+                case continuous_render_lab::ControlCommand::set_load_kind:
+                    app->load_kind = static_cast<continuous_render_lab::LoadKind>(std::clamp(val, 0, 1));
+                    app->calibrator.start(app->load_kind);
+                    break;
+                case continuous_render_lab::ControlCommand::calibrate_load:
+                    app->calibrator.start(app->load_kind);
+                    break;
+                case continuous_render_lab::ControlCommand::resize_window: {
+                    const int target_w = std::clamp((val >> 16) & 0xFFFF, 320, 3840);
+                    const int target_h = std::clamp(val & 0xFFFF, 240, 2160);
+                    RECT r{0, 0, target_w, target_h};
+                    AdjustWindowRect(&r, static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE)), FALSE);
+                    SetWindowPos(hwnd, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
+                    break;
+                }
                 case continuous_render_lab::ControlCommand::set_overlay_enabled:
                     app->overlay_enabled = (val != 0);
                     break;
@@ -580,7 +719,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
         };
 
         while (app.running) {
-            app.pacer.wait_for_input_window(1200, pump_messages, app.running);
+            if (!app.calibrator.active) {
+                app.pacer.wait_for_input_window(1200, pump_messages, app.running);
+            }
             pump_messages();
             if (!app.running) break;
 
@@ -637,21 +778,40 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 cap_ptr = cap_path.c_str();
             }
 
+            const std::uint32_t active_iters = app.calibrator.active
+                ? app.calibrator.current_probe_iters()
+                : app.calibrator.resolve_iters(app.load_pct, app.pacer.target_period_us(), app.stress_level);
+
             continuous_render_lab::RenderFrameConfig cfg{};
             cfg.snapshot = snapshot;
             cfg.tile_shape = app.tile_shape;
             cfg.diagnostic_view = app.view;
             cfg.tile_budget_pct = app.tile_budget_pct;
-            cfg.stress_level = app.stress_level;
-            cfg.coarse_blur_enabled = app.coarse_blur_enabled;
+            cfg.shader_load_iters = active_iters;
+            cfg.load_kind = app.load_kind;
+            cfg.coarse_blur_enabled = app.calibrator.active ? false : app.coarse_blur_enabled;
             cfg.leading_edge_enabled = app.leading_edge_enabled;
-            cfg.cache_reuse_enabled = app.cache_reuse_enabled;
+            cfg.cache_reuse_enabled = app.calibrator.active ? false : app.cache_reuse_enabled;
             cfg.overlay_enabled = app.overlay_enabled;
             cfg.vsync_enabled = app.vsync_enabled;
             cfg.hud = &hud;
             cfg.capture_output_path = cap_ptr;
 
+            const continuous_render_lab::PacerMode saved_pacer_mode = app.pacer.mode();
+            if (app.calibrator.active && saved_pacer_mode != continuous_render_lab::PacerMode::unlocked) {
+                app.pacer.set_mode(continuous_render_lab::PacerMode::unlocked);
+            }
             const auto exec = renderer.render_and_present(cfg, app.pacer);
+            if (app.calibrator.active && saved_pacer_mode != continuous_render_lab::PacerMode::unlocked) {
+                app.pacer.set_mode(saved_pacer_mode);
+            }
+            if (app.calibrator.active && exec.has_completed_metrics && exec.feeder_gpu_us >= 0) {
+                const std::int64_t total_us = exec.feeder_gpu_us + exec.queue_gpu_us + exec.execute_gpu_us + exec.present_gpu_us;
+                app.calibrator.observe_sample(total_us);
+                if (!app.calibrator.active) {
+                    renderer.invalidate_cache();
+                }
+            }
             if (active_cap_tag > 0u) {
                 publisher.record_capture(active_cap_tag, frame_id);
             }
@@ -713,17 +873,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 std::snprintf(
                     line2,
                     sizeof(line2),
-                    "GPU FEED:%.2f Q:%.2f EXEC:%.2f PRES:%.2fMS  BUDGET:%d%% LEAD:%s",
+                    "GPU F:%.2f Q:%.2f E:%.2f P:%.2fMS  LOAD:%d%%[%s] %s",
                     exec.feeder_gpu_us >= 0 ? exec.feeder_gpu_us * 0.001 : 0.0,
                     exec.queue_gpu_us >= 0 ? exec.queue_gpu_us * 0.001 : 0.0,
                     exec.execute_gpu_us >= 0 ? exec.execute_gpu_us * 0.001 : 0.0,
                     exec.present_gpu_us >= 0 ? exec.present_gpu_us * 0.001 : 0.0,
-                    app.cache_reuse_enabled ? app.tile_budget_pct : 100,
-                    app.cache_reuse_enabled ? (app.leading_edge_enabled ? "ON" : "OFF") : "FULL");
+                    app.load_pct,
+                    continuous_render_lab::load_kind_name(app.load_kind),
+                    app.cache_reuse_enabled ? (app.leading_edge_enabled ? "4D" : "DIFF") : "FULL");
                 std::snprintf(
                     line3,
                     sizeof(line3),
-                    "[SPC]4D [1-7]DIR [V]VIEW [S]SHAPE [B]BDGT [L]LEAD [F]BLUR");
+                    "[SPC]4D [U]FULL [F1-F5]1-150%% [K]ALU/RAY [V]VIEW [S]SHAPE");
                 write_hud_line(hud.lines[0], line0);
                 write_hud_line(hud.lines[1], line1);
                 write_hud_line(hud.lines[2], line2);
@@ -747,6 +908,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 app.leading_edge_enabled,
                 app.cache_reuse_enabled,
                 app.stress_level,
+                app.load_pct,
+                app.load_kind,
+                app.calibrator.calibrated,
+                app.calibrator.active,
+                active_iters,
+                static_cast<std::int64_t>(std::llround(app.calibrator.base_us)),
+                static_cast<std::int32_t>(std::llround(app.calibrator.us_per_iter * 1000.0)),
                 app.overlay_enabled,
                 app.vsync_enabled,
                 app.pacer.mode(),

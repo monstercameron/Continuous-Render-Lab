@@ -795,7 +795,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     tile_cb.ball_center_stress[0] = config.snapshot.ball_center.x;
     tile_cb.ball_center_stress[1] = config.snapshot.ball_center.y;
     tile_cb.ball_center_stress[2] = config.snapshot.ball_center.z;
-    tile_cb.ball_center_stress[3] = static_cast<float>(config.stress_level);
+    tile_cb.ball_center_stress[3] = static_cast<float>(config.shader_load_iters);
     tile_cb.previous_ball_center_unused[0] = config.snapshot.previous_ball_center.x;
     tile_cb.previous_ball_center_unused[1] = config.snapshot.previous_ball_center.y;
     tile_cb.previous_ball_center_unused[2] = config.snapshot.previous_ball_center.z;
@@ -807,7 +807,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     tile_cb.motion_4d_params[3] = config.snapshot.motion_4d.decel_boost;
     tile_cb.motion_4d_extra[0] = config.snapshot.motion_4d.forward_foe_weight;
     tile_cb.motion_4d_extra[1] = config.snapshot.motion_4d.angular_speed_deg_s;
-    tile_cb.motion_4d_extra[2] = 0.0f;
+    tile_cb.motion_4d_extra[2] = static_cast<float>(static_cast<std::int32_t>(config.load_kind));
     tile_cb.motion_4d_extra[3] = 0.0f;
 
     tile_cb.tile_grid_params[0] = tile_dims.width;

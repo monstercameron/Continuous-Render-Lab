@@ -133,13 +133,40 @@ float3 evaluate_full_shading(float3 world_position, float3 ray_origin, float dis
     return lerp(color, float3(0.10, 0.14, 0.18), saturate(distance_travelled * (1.0 / 52.0)));
 }
 
-float synthetic_stress_modulation(float3 world_position, int stress_level) {
-    if (stress_level <= 0) return 0.0;
+float synthetic_stress_modulation(float3 world_position, float3 normal, float3 ball_center, float2 current_uv, uint load_iters, uint load_kind) {
+    if (load_iters == 0u) return 0.0;
     float accumulator = 0.0;
+    if (load_kind == 1u) {
+        uint ray_passes = max(1u, load_iters / 24u);
+        float3 origin = world_position + normal * 0.03;
+        [loop]
+        for (uint r = 0u; r < ray_passes; ++r) {
+            float angle = (float)r * 2.3999632 + world_position.x * 0.7 + world_position.z * 0.3;
+            float3 ray_dir = normalize(normal + float3(cos(angle) * 0.65, 0.45 + 0.35 * frac((float)r * 0.6180339), sin(angle) * 0.65));
+            float t = 0.05;
+            [loop]
+            for (int step_i = 0; step_i < 12; ++step_i) {
+                float d = scene_distance(origin + ray_dir * t, ball_center).x;
+                t += max(d, 0.04);
+                accumulator += d * 1e-4;
+            }
+            float2 tap_uv = frac(current_uv + float2(cos(angle), sin(angle)) * (0.04 + 0.015 * (float)(r & 7u)));
+            float3 tap_col = prev_color_texture.SampleLevel(linear_clamp_sampler, tap_uv, 0).rgb;
+            float tap_d = prev_depth_texture.SampleLevel(linear_clamp_sampler, tap_uv, 0);
+            accumulator += (dot(tap_col, float3(0.3, 0.5, 0.2)) + tap_d * 0.01) * 1e-5;
+        }
+        uint tail_iters = (load_iters % 24u) * 8u;
+        float3 sample_pos = world_position * 0.37 + float3(0.13, 0.29, 0.47);
+        [loop]
+        for (uint ti = 0u; ti < tail_iters; ++ti) {
+            sample_pos = sin(sample_pos * 1.73205 + float3(0.31, 0.57, 0.83));
+            accumulator += dot(sample_pos, float3(0.17, 0.23, 0.19)) * 1e-6;
+        }
+        return accumulator * 1e-3;
+    }
     float3 sample_position = world_position * 0.37 + float3(0.13, 0.29, 0.47);
-    int iteration_count = stress_level * 40;
     [loop]
-    for (int index = 0; index < iteration_count; ++index) {
+    for (uint index = 0u; index < load_iters; ++index) {
         sample_position = sin(sample_position * 1.73205 + float3(0.31, 0.57, 0.83));
         accumulator += dot(sample_position, float3(0.17, 0.23, 0.19));
     }
@@ -670,7 +697,8 @@ void tile_execute_main(
 
     uint tile_origin_x = tile_x * tile_w;
     uint tile_origin_y = tile_y * tile_h;
-    int stress_level = (int)(ball_center_stress.w + 0.5);
+    uint load_iters = (uint)(ball_center_stress.w + 0.5);
+    uint load_kind = (uint)(motion_4d_extra.z + 0.5);
     float3 ball_center = ball_center_stress.xyz;
     float3 camera_position = camera_position_tan_y.xyz;
     float3 camera_right = camera_right_tan_x.xyz;
@@ -707,7 +735,10 @@ void tile_execute_main(
             float3 to_hit = world_position - camera_position;
             float distance_travelled = length(to_hit);
             float3 shaded = evaluate_full_shading(world_position, camera_position, distance_travelled, (float)mat_id, ball_center);
-            shaded += synthetic_stress_modulation(world_position, stress_level);
+            if (load_iters > 0u) {
+                float3 n_stress = (load_kind == 1u) ? surface_normal(world_position, ball_center) : float3(0.0, 1.0, 0.0);
+                shaded += synthetic_stress_modulation(world_position, n_stress, ball_center, current_uv, load_iters, load_kind);
+            }
 
             out_color_uav[uint2(px, py)] = float4(max(shaded, 0.0), 1.0);
             out_vis_uav[uint2(px, py)] = pack_vis(mat_id, 0u, 0u);
