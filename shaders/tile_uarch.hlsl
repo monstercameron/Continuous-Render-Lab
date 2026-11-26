@@ -47,18 +47,6 @@ groupshared uint g_max_age_in_tile;
 groupshared uint g_uncached_count;
 groupshared uint g_softened_count;
 groupshared uint g_max_blur_debt;
-groupshared float3 g_coarse_block_color[16];
-groupshared uint g_coarse_block_mat[16];
-
-float3 coarse_material_tint(uint mat_id) {
-    if (mat_id == 1u) return float3(0.16, 0.20, 0.22);
-    if (mat_id == 2u) return float3(0.24, 0.22, 0.21);
-    if (mat_id == 3u) return float3(0.18, 0.24, 0.28);
-    if (mat_id == 4u) return float3(0.46, 0.28, 0.14);
-    if (mat_id == 5u) return float3(0.24, 0.56, 0.66);
-    if (mat_id == 7u) return float3(1.0, 0.85, 0.45);
-    return float3(0.55, 0.45, 0.18);
-}
 
 float box_distance(float3 world_position, float3 half_size) {
     float3 offset = abs(world_position) - half_size;
@@ -489,10 +477,6 @@ void tile_feeder_score_main(
         g_softened_count = 0u;
         g_max_blur_debt = 0u;
     }
-    if (local_linear < 16u) {
-        g_coarse_block_color[local_linear] = float3(0.035, 0.055, 0.07);
-        g_coarse_block_mat[local_linear] = 0u;
-    }
     GroupMemoryBarrierWithGroupSync();
 
     uint viewport_width = viewport_and_budget.x;
@@ -523,13 +507,14 @@ void tile_feeder_score_main(
     float2 tile_ndc = float2(tile_uv_center.x * 2.0 - 1.0, 1.0 - tile_uv_center.y * 2.0);
 
     float rot_lead_alignment = dot(tile_ndc, lead_dir);
-    float foe_alignment = 1.0 - saturate(length(tile_ndc) * 0.92);
+    float foe_alignment = 1.0 - saturate(length(tile_ndc) * 0.68);
     float leading_alignment = lerp(rot_lead_alignment, foe_alignment * 2.0 - 1.0, foe_weight);
     float expected_lifetime = full_camera_moving
         ? saturate(0.5 + 0.58 * leading_alignment)
         : 1.0;
 
-    bool tile_is_trailing_starved = leading_edge_enabled && full_camera_moving && (expected_lifetime < 0.24);
+    float starve_threshold = lerp(0.24, 0.14, foe_weight);
+    bool tile_is_trailing_starved = leading_edge_enabled && full_camera_moving && (expected_lifetime < starve_threshold);
     bool apply_velocity_blur = coarse_blur_enabled && full_camera_moving && (motion_speed > 0.22) && (leading_alignment < 0.25);
 
     uint local_dirty = 0u;
@@ -541,9 +526,6 @@ void tile_feeder_score_main(
     uint local_softened = 0u;
     uint local_max_age = 0u;
     uint local_max_blur = 0u;
-
-    uint coarse_cells_x = max(min(tile_w / 4u, 4u), 1u);
-    uint coarse_cells_y = max(min(tile_h / 4u, 4u), 1u);
 
     for (uint ly = group_thread_id.y; ly < tile_h; ly += 8u) {
         for (uint lx = group_thread_id.x; lx < tile_w; lx += 8u) {
@@ -643,18 +625,44 @@ void tile_feeder_score_main(
                     uint prev_blur = (prev_vis >> 16u) & 255u;
                     bool prev_authoritative = prev_age < 255u;
 
-                    float2 uv_shift_px = abs((previous_uv - current_uv) * viewport_size);
-                    bool resampled = (uv_shift_px.x > 0.08) || (uv_shift_px.y > 0.08);
-                    if (resampled) {
-                        cached_color = sample_catmull_rom_5tap(previous_uv, viewport_size, inv_viewport);
-                    } else {
-                        cached_color = prev_color_texture.Load(int3(prev_coord, 0)).rgb;
-                    }
-
                     float rel_z_err = abs(prev_z - expected_prev_z) / max(expected_prev_z, 0.25);
                     bool depth_match = rel_z_err < 0.035;
                     bool mat_match = (prev_mat == mat_id);
                     if (depth_match && mat_match && !pixel_moving && prev_authoritative) {
+                        float2 uv_shift_px = abs((previous_uv - current_uv) * viewport_size);
+                        bool resampled = (uv_shift_px.x > 0.08) || (uv_shift_px.y > 0.08);
+                        if (resampled) {
+                            int max_x = (int)viewport_width - 1;
+                            int max_y = (int)viewport_height - 1;
+                            int x_m2 = max(prev_coord.x - 2, 0);
+                            int x_m1 = max(prev_coord.x - 1, 0);
+                            int x_p1 = min(prev_coord.x + 1, max_x);
+                            int x_p2 = min(prev_coord.x + 2, max_x);
+                            int y_m2 = max(prev_coord.y - 2, 0);
+                            int y_m1 = max(prev_coord.y - 1, 0);
+                            int y_p1 = min(prev_coord.y + 1, max_y);
+                            int y_p2 = min(prev_coord.y + 2, max_y);
+                            bool mat_edge = ((prev_vis_texture.Load(int3(x_m2, prev_coord.y, 0)) & 255u) != mat_id)
+                                || ((prev_vis_texture.Load(int3(x_m1, prev_coord.y, 0)) & 255u) != mat_id)
+                                || ((prev_vis_texture.Load(int3(x_p1, prev_coord.y, 0)) & 255u) != mat_id)
+                                || ((prev_vis_texture.Load(int3(x_p2, prev_coord.y, 0)) & 255u) != mat_id)
+                                || ((prev_vis_texture.Load(int3(prev_coord.x, y_m2, 0)) & 255u) != mat_id)
+                                || ((prev_vis_texture.Load(int3(prev_coord.x, y_m1, 0)) & 255u) != mat_id)
+                                || ((prev_vis_texture.Load(int3(prev_coord.x, y_p1, 0)) & 255u) != mat_id)
+                                || ((prev_vis_texture.Load(int3(prev_coord.x, y_p2, 0)) & 255u) != mat_id);
+                            float z_tol = max(prev_z * 0.06, 0.12);
+                            bool z_edge = (abs(prev_depth_texture.Load(int3(x_m1, prev_coord.y, 0)) - prev_z) > z_tol)
+                                || (abs(prev_depth_texture.Load(int3(x_p1, prev_coord.y, 0)) - prev_z) > z_tol)
+                                || (abs(prev_depth_texture.Load(int3(prev_coord.x, y_m1, 0)) - prev_z) > z_tol)
+                                || (abs(prev_depth_texture.Load(int3(prev_coord.x, y_p1, 0)) - prev_z) > z_tol);
+                            if (mat_edge || z_edge) {
+                                cached_color = prev_color_texture.Load(int3(prev_coord, 0)).rgb;
+                            } else {
+                                cached_color = sample_catmull_rom_5tap(previous_uv, viewport_size, inv_viewport);
+                            }
+                        } else {
+                            cached_color = prev_color_texture.Load(int3(prev_coord, 0)).rgb;
+                        }
                         pixel_age = min(prev_age + 1u, 254u);
                         uint added_debt = resampled ? max(16u, min(96u, (uint)(length(uv_shift_px) * 12.0))) : 0u;
                         if (apply_velocity_blur) {
@@ -705,15 +713,11 @@ void tile_feeder_score_main(
                 }
                 local_max_age = max(local_max_age, min(pixel_age, 254u));
 
-                uint cell_x = min((lx * coarse_cells_x) / tile_w, 3u);
-                uint cell_y = min((ly * coarse_cells_y) / tile_h, 3u);
-                uint cell_idx = cell_y * 4u + cell_x;
-                if ((lx % max(tile_w / coarse_cells_x, 1u)) == 0u && (ly % max(tile_h / coarse_cells_y, 1u)) == 0u) {
+                if (pixel_age == 255u) {
                     if (mat_id == 7u) {
-                        g_coarse_block_color[cell_idx] = float3(1.0, 0.85, 0.45);
+                        cached_color = float3(1.0, 0.85, 0.45);
                     } else {
-                        float3 n_coarse = surface_normal(world_position, ball_center);
-                        float l_coarse = 0.28 + 0.62 * saturate(dot(n_coarse, float3(-0.392232, 0.784465, -0.490290)));
+                        float3 n_fb = surface_normal(world_position, ball_center);
                         float3 base_alb = fallback_surface_color(world_position, material, ball_center);
                         if (prev_light1_pos_pbr.w > 0.5) {
                             float2 c_uv;
@@ -721,15 +725,22 @@ void tile_feeder_score_main(
                             float3 c_t;
                             float3 c_b;
                             float c_scale;
-                            compute_surface_uv_tbn(world_position, n_coarse, mat_id, ball_center, c_uv, c_slice, c_t, c_b, c_scale);
-                            base_alb = pow(saturate(pbr_albedo_array.SampleLevel(aniso_wrap_sampler, float3(c_uv, c_slice), 4.0).rgb), 2.2);
+                            compute_surface_uv_tbn(world_position, n_fb, mat_id, ball_center, c_uv, c_slice, c_t, c_b, c_scale);
+                            base_alb = pow(saturate(pbr_albedo_array.SampleLevel(aniso_wrap_sampler, float3(c_uv, c_slice), 2.0).rgb), 2.2);
                         }
-                        float3 c_coarse = base_alb * l_coarse;
-                        c_coarse = lerp(c_coarse, float3(0.06, 0.09, 0.12), saturate(distance_travelled * (1.0 / 52.0)));
-                        c_coarse = c_coarse / (1.0 + c_coarse * 0.65);
-                        g_coarse_block_color[cell_idx] = max(c_coarse, 0.0);
+                        float3 light_sum = base_alb * (0.20 + 0.42 * saturate(dot(n_fb, float3(-0.392232, 0.784465, -0.490290))));
+                        float3 l0_vec = light0_pos_radius.xyz - world_position;
+                        float l0_dist_sq = dot(l0_vec, l0_vec);
+                        float r0_sq = light0_pos_radius.w * light0_pos_radius.w;
+                        if (l0_dist_sq < r0_sq) {
+                            float l0_dist = sqrt(max(l0_dist_sq, 1e-4));
+                            float l0_fall = saturate(1.0 - l0_dist / light0_pos_radius.w);
+                            float l0_ndotl = saturate(dot(n_fb, l0_vec / l0_dist));
+                            light_sum += base_alb * float3(1.8, 1.35, 0.85) * (l0_ndotl * l0_fall * l0_fall * 0.9);
+                        }
+                        light_sum = lerp(light_sum, float3(0.055, 0.085, 0.115), saturate(distance_travelled * (1.0 / 50.0)));
+                        cached_color = max(light_sum / (1.0 + light_sum * 0.65), 0.0);
                     }
-                    g_coarse_block_mat[cell_idx] = mat_id;
                 }
             }
 
@@ -761,30 +772,6 @@ void tile_feeder_score_main(
         if (wave_max_blur > 0u) InterlockedMax(g_max_blur_debt, wave_max_blur, unused_prev);
     }
     GroupMemoryBarrierWithGroupSync();
-
-    if (coarse_blur_enabled && g_uncached_count > 0u) {
-        for (uint ly2 = group_thread_id.y; ly2 < tile_h; ly2 += 8u) {
-            for (uint lx2 = group_thread_id.x; lx2 < tile_w; lx2 += 8u) {
-                uint px2 = tile_origin_x + lx2;
-                uint py2 = tile_origin_y + ly2;
-                if (px2 >= viewport_width || py2 >= viewport_height) {
-                    continue;
-                }
-                uint vis_w = out_vis_uav[uint2(px2, py2)];
-                uint m_id = vis_w & 255u;
-                uint p_age = (vis_w >> 8u) & 255u;
-                if (m_id > 0u && p_age == 255u) {
-                    uint cell_x = min((lx2 * coarse_cells_x) / tile_w, 3u);
-                    uint cell_y = min((ly2 * coarse_cells_y) / tile_h, 3u);
-                    uint cell_idx = cell_y * 4u + cell_x;
-                    float3 coarse_seed = (g_coarse_block_mat[cell_idx] == m_id)
-                        ? g_coarse_block_color[cell_idx]
-                        : coarse_material_tint(m_id);
-                    out_color_uav[uint2(px2, py2)] = float4(coarse_seed, 1.0);
-                }
-            }
-        }
-    }
 
     if (local_linear == 0u) {
         float tile_area = max((float)(tile_w * tile_h), 1.0);
@@ -850,7 +837,9 @@ void tile_feeder_score_main(
             wants_full_shade = (g_dirty_pixel_count > 0u) || (g_softened_count > 0u);
         } else {
             bool on_leading_zone = !leading_edge_enabled || (leading_alignment > 0.18) || (dim_gaze > 0.68 && dim_lifetime > 0.45);
-            wants_full_shade = !tile_is_trailing_starved && ((g_dirty_pixel_count > 0u && on_leading_zone) || (leading_edge_enabled && leading_alignment > 0.42 && (g_uncached_count > 0u || decel_boost > 0.08 || g_max_blur_debt > 32u)));
+            bool disoccl_repair = (g_disoccluded_count > 0u || g_moving_count > 0u) && (expected_lifetime > 0.12);
+            wants_full_shade = (!tile_is_trailing_starved && ((g_dirty_pixel_count > 0u && on_leading_zone) || (leading_edge_enabled && leading_alignment > 0.42 && (g_uncached_count > 0u || decel_boost > 0.08 || g_max_blur_debt > 32u))))
+                || disoccl_repair;
         }
 
         uint tile_state = 0u;
@@ -878,16 +867,18 @@ void tile_feeder_score_main(
                     bucket = 7u;
                 }
             } else {
-                if (has_uncached && leading_alignment > 0.35) {
+                if (has_uncached && (leading_alignment > 0.30 || has_moving)) {
                     bucket = 0u;
-                } else if (has_uncached) {
+                } else if (has_uncached && (leading_alignment > -0.10 || dim_gaze > 0.50)) {
                     bucket = 1u;
-                } else if (leading_alignment > 0.35 && (decel_boost > 0.08 || g_max_age_in_tile >= 2u)) {
+                } else if (has_uncached) {
                     bucket = 2u;
-                } else if (g_max_age_in_tile >= 5u) {
+                } else if (leading_alignment > 0.35 && (decel_boost > 0.08 || g_max_age_in_tile >= 2u)) {
                     bucket = 3u;
+                } else if (g_max_age_in_tile >= 5u) {
+                    bucket = 4u;
                 } else {
-                    bucket = min(7u, max(4u, 7u - (p8 >> 6u)));
+                    bucket = min(7u, max(5u, 7u - (p8 >> 6u)));
                 }
             }
             bool is_leading = full_camera_moving ? (leading_alignment > 0.25) : (has_uncached || g_dirty_pixel_count > 0u);

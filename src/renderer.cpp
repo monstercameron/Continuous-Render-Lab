@@ -359,7 +359,7 @@ void Renderer::create_pipelines() {
 
     D3D12_DESCRIPTOR_RANGE present_srv_range{};
     present_srv_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    present_srv_range.NumDescriptors = 2;
+    present_srv_range.NumDescriptors = 3;
     present_srv_range.BaseShaderRegister = 0;
 
     D3D12_ROOT_PARAMETER present_params[3]{};
@@ -935,6 +935,8 @@ void Renderer::create_cache_targets() {
         create_tex_srv(cache_slots_[slot].color_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
         h.ptr += srv_descriptor_stride_;
         create_tex_srv(cache_slots_[slot].tile_dir_target.Get(), DXGI_FORMAT_R32G32_UINT, h);
+        h.ptr += srv_descriptor_stride_;
+        create_tex_srv(cache_slots_[slot].depth_target.Get(), DXGI_FORMAT_R32_FLOAT, h);
     }
 
     capture_readback_buffer_.Reset();
@@ -1323,6 +1325,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
 
     transition_resource(command_list_.Get(), cache_slots_[write_slot].color_target.Get(), cache_slots_[write_slot].color_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     transition_resource(command_list_.Get(), cache_slots_[write_slot].tile_dir_target.Get(), cache_slots_[write_slot].tile_dir_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    transition_resource(command_list_.Get(), cache_slots_[write_slot].depth_target.Get(), cache_slots_[write_slot].depth_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
     D3D12_RESOURCE_BARRIER bb_to_rtv{};
     bb_to_rtv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;

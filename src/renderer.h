@@ -98,7 +98,7 @@ private:
     static constexpr UINT swap_chain_buffer_count = 2;
     static constexpr UINT cache_slot_count = 2;
     static constexpr UINT compute_descriptors_per_slot = 13;
-    static constexpr UINT present_descriptors_per_slot = 2;
+    static constexpr UINT present_descriptors_per_slot = 3;
     static constexpr UINT max_tile_capacity = 262144;
     static constexpr UINT indirect_u32_count = 32;
     static constexpr UINT timestamps_per_frame = 5;
