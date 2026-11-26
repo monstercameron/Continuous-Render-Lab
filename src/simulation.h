@@ -228,6 +228,30 @@ public:
         }
     }
 
+    void trigger_camera_cut() {
+        cut_index_ = (cut_index_ + 1) & 3;
+        scenario_ = DemoScenario::manual;
+        if (cut_index_ == 0) {
+            manual_position_ = Float3{0.0f, 1.50f, 1.8f};
+            manual_yaw_ = 0.0f;
+            manual_pitch_ = 0.0f;
+        } else if (cut_index_ == 1) {
+            manual_position_ = Float3{-2.6f, 1.85f, 14.5f};
+            manual_yaw_ = 0.92f;
+            manual_pitch_ = -0.10f;
+        } else if (cut_index_ == 2) {
+            manual_position_ = Float3{2.4f, 1.35f, 19.5f};
+            manual_yaw_ = -2.45f;
+            manual_pitch_ = 0.04f;
+        } else {
+            manual_position_ = Float3{1.8f, 2.30f, 4.2f};
+            manual_yaw_ = -0.45f;
+            manual_pitch_ = -0.22f;
+        }
+        has_previous_ = false;
+        previous_speed_ = 0.0f;
+    }
+
     bool take_manual_control_if_needed(const ManualCameraInput& input) {
         const bool has_input = input.forward_axis != 0.0f
             || input.right_axis != 0.0f
@@ -412,6 +436,7 @@ private:
     Float3 manual_position_{0.0f, 1.50f, 1.8f};
     float manual_yaw_ = 0.0f;
     float manual_pitch_ = 0.0f;
+    int cut_index_ = 0;
     MotionTelemetry4D last_motion_4d_{};
 };
 

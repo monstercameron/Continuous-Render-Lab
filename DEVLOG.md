@@ -1,5 +1,17 @@
 # Development log
 
+## v0.6.0 — Closed-Loop EWMA Budget Governor (Block 7), Auto-Bypass, and Camera-Cut Stress Trigger
+
+- Implemented Block 7 of the 9-block Tile µarch (`src/runtime_state.h`, `src/simulation.h`, `src/main.cpp`, `src/renderer.cpp`, `src/cli.cpp`, `CMakeLists.txt`):
+  1. **Closed-Loop EWMA Budget Governor (`BudgetGovernor`, hotkey `H`, CLI `set <pid> governor on|off`)**: tracks EWMA fixed overhead (`F + Q + P`) and per-tile execution cost (`E / shaded_tiles`), estimates full-frame GPU cost (`est_full_us`), and dynamically slews the tile admission cap (`5%–100%`) to hold total GPU time under `58%` of the display deadline (`~4.8 ms` at `120 Hz`).
+  2. **Auto-Bypass Hysteresis**: below `20%` of deadline (`exit > 28%`), promotes effective budget to `100%` fullscreen so trivial/light workloads never pay a persistent-caching penalty.
+  3. **Budgeted Camera-Cut Convergence & Stress Trigger (hotkey `C`, CLI `cut <pid>`)**: added `trigger_camera_cut()` cycling 4 distinct viewpoints with `discontinuity = true`; fixed `Renderer::render_and_present` so `cache_reuse_enabled` respects `tile_budget_pct` even on `discontinuity` frames (preventing `Cut+0` deadline spikes), and added Emergency Coarse Mode clamping on overload cuts.
+  4. **HUD & CLI Exposure**: HUD line 2 displays `GOV:MAN|AUTO|BYP`; CLI `status` reports `governor.{enabled,bypass,effective_budget_pct,est_full_us}` and supports `set <pid> budget <1..100>` alias.
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, and live `NVIDIA RTX Spark N1X` (`1280×720`, `120 Hz`) governor tests:
+  - Light load (`0%` synthetic): `effective_budget_pct=100%`, `120.2 FPS`.
+  - Heavy `150%` `ray_bw` overload: governor dynamically throttled budget to keep `mean_gpu = 3,600 µs` and held **`118.7 FPS`** (vs. `67.0 FPS` fullscreen collapse).
+  - `100%` camera cut under `150%` overload: Emergency Coarse clamp engaged (`65%` cap, `0` evicted) holding **`119.5 FPS`** right through the cut.
+
 ## v0.5.3 — Eliminate 8-bit light banding, shadow penumbra rings, and blocky tile-light seams
 
 - Eliminated gradient banding, shadow-edge stepping, and occasional blocky tile updates during moving-light sweeps (`shaders/present.hlsl`, `shaders/tile_uarch.hlsl`, `CMakeLists.txt`):

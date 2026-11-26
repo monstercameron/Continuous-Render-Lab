@@ -89,6 +89,10 @@ public:
         bool tile_grid_enabled,
         bool pbr_enabled,
         bool light_inval_enabled,
+        bool governor_enabled,
+        bool governor_bypass_active,
+        std::int32_t governor_effective_budget_pct,
+        std::int64_t governor_est_full_us,
         std::int32_t stress_level,
         std::int32_t load_pct,
         continuous_render_lab::LoadKind load_kind,
@@ -117,6 +121,10 @@ public:
         std::atomic_ref<std::int32_t>(state_->tile_grid_enabled).store(tile_grid_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->pbr_enabled).store(pbr_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->light_inval_enabled).store(light_inval_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->governor_enabled).store(governor_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->governor_bypass_active).store(governor_bypass_active ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->governor_effective_budget_pct).store(governor_effective_budget_pct, std::memory_order_release);
+        std::atomic_ref<std::int64_t>(state_->governor_est_full_us).store(governor_est_full_us, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->stress_level).store(stress_level, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->load_pct).store(load_pct, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->load_kind).store(static_cast<std::int32_t>(load_kind), std::memory_order_release);
@@ -302,10 +310,93 @@ struct LoadCalibrator {
     }
 };
 
+struct BudgetGovernor {
+    bool enabled = false;
+    bool bypass_active = false;
+    double ewma_fixed_us = 320.0;
+    double ewma_us_per_tile = 0.25;
+    double estimated_full_us = 900.0;
+    double governed_budget_pct = 18.0;
+    int emergency_frames = 0;
+
+    void reset(std::int32_t initial_budget_pct) {
+        bypass_active = false;
+        ewma_fixed_us = 320.0;
+        ewma_us_per_tile = 0.25;
+        estimated_full_us = 900.0;
+        governed_budget_pct = static_cast<double>(std::clamp(initial_budget_pct, 5, 100));
+        emergency_frames = 0;
+    }
+
+    void observe(const continuous_render_lab::FrameExecutionResult& exec, std::int64_t target_period_us, bool discontinuity) {
+        if (!exec.has_completed_metrics || exec.feeder_gpu_us < 0 || exec.tile_metrics.total_tiles == 0u) {
+            return;
+        }
+        const double fixed_us = static_cast<double>(exec.feeder_gpu_us + exec.queue_gpu_us + exec.present_gpu_us);
+        ewma_fixed_us = ewma_fixed_us * 0.80 + fixed_us * 0.20;
+        if (exec.tile_metrics.shaded_tiles >= 32u && exec.execute_gpu_us > 0) {
+            const double sample_us_per_tile = static_cast<double>(exec.execute_gpu_us) / static_cast<double>(exec.tile_metrics.shaded_tiles);
+            ewma_us_per_tile = ewma_us_per_tile * 0.78 + sample_us_per_tile * 0.22;
+        }
+        const double total_tiles = static_cast<double>(exec.tile_metrics.total_tiles);
+        estimated_full_us = ewma_fixed_us + ewma_us_per_tile * total_tiles;
+
+        const double deadline_us = static_cast<double>(std::max<std::int64_t>(target_period_us, 2000));
+        const double bypass_enter_us = deadline_us * 0.20;
+        const double bypass_exit_us = deadline_us * 0.28;
+        if (!bypass_active && estimated_full_us < bypass_enter_us) {
+            bypass_active = true;
+        } else if (bypass_active && estimated_full_us > bypass_exit_us) {
+            bypass_active = false;
+        }
+
+        const double target_gpu_us = deadline_us * 0.58;
+        if (discontinuity && estimated_full_us > target_gpu_us) {
+            emergency_frames = 2;
+        } else if (emergency_frames > 0) {
+            emergency_frames -= 1;
+        }
+
+        if (bypass_active) {
+            governed_budget_pct = 100.0;
+            return;
+        }
+
+        const double exec_budget_us = std::max(target_gpu_us - ewma_fixed_us, 350.0);
+        double desired_pct = std::clamp(
+            (100.0 * exec_budget_us) / std::max(ewma_us_per_tile * total_tiles, 1.0),
+            5.0,
+            100.0);
+        if (emergency_frames > 0) {
+            desired_pct = std::min(desired_pct, 25.0);
+        }
+        const double alpha = (desired_pct < governed_budget_pct) ? 0.45 : 0.15;
+        governed_budget_pct = std::clamp(governed_budget_pct * (1.0 - alpha) + desired_pct * alpha, 5.0, 100.0);
+    }
+
+    std::int32_t resolve_budget_pct(std::int32_t manual_budget_pct) const {
+        if (!enabled) {
+            return manual_budget_pct;
+        }
+        if (bypass_active) {
+            return 100;
+        }
+        return std::clamp(static_cast<std::int32_t>(std::llround(governed_budget_pct)), 5, 100);
+    }
+
+    bool resolve_cache_reuse(bool manual_cache_reuse) const {
+        if (!enabled) {
+            return manual_cache_reuse;
+        }
+        return !bypass_active;
+    }
+};
+
 struct AppContext {
     continuous_render_lab::SceneSimulation simulation;
     continuous_render_lab::FramePacer pacer;
     LoadCalibrator calibrator;
+    BudgetGovernor governor;
     continuous_render_lab::Renderer* renderer = nullptr;
     RuntimeStatePublisher* publisher = nullptr;
     HWND window = nullptr;
@@ -521,6 +612,18 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 if (app->renderer) app->renderer->invalidate_cache();
                 return 0;
             }
+            if (wparam == 'H') {
+                app->governor.enabled = !app->governor.enabled;
+                if (app->governor.enabled) {
+                    app->governor.reset(app->tile_budget_pct);
+                }
+                return 0;
+            }
+            if (wparam == 'C') {
+                app->simulation.trigger_camera_cut();
+                if (app->renderer) app->renderer->invalidate_cache();
+                return 0;
+            }
             if (wparam == 'K') {
                 app->load_kind = (app->load_kind == continuous_render_lab::LoadKind::alu)
                     ? continuous_render_lab::LoadKind::ray_bw
@@ -614,6 +717,16 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     break;
                 case continuous_render_lab::ControlCommand::set_light_inval:
                     app->light_inval_enabled = (val != 0);
+                    break;
+                case continuous_render_lab::ControlCommand::set_governor:
+                    app->governor.enabled = (val != 0);
+                    if (app->governor.enabled) {
+                        app->governor.reset(app->tile_budget_pct);
+                    }
+                    break;
+                case continuous_render_lab::ControlCommand::trigger_cut:
+                    app->simulation.trigger_camera_cut();
+                    if (app->renderer) app->renderer->invalidate_cache();
                     break;
                 case continuous_render_lab::ControlCommand::set_stress_level:
                     app->load_pct = 0;
@@ -819,16 +932,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 ? app.calibrator.current_probe_iters()
                 : app.calibrator.resolve_iters(app.load_pct, app.pacer.target_period_us(), app.stress_level);
 
+            const std::int32_t effective_budget_pct = app.calibrator.active
+                ? 100
+                : app.governor.resolve_budget_pct(app.tile_budget_pct);
+            const bool effective_cache_reuse = app.calibrator.active
+                ? false
+                : app.governor.resolve_cache_reuse(app.cache_reuse_enabled);
+
             continuous_render_lab::RenderFrameConfig cfg{};
             cfg.snapshot = snapshot;
             cfg.tile_shape = app.tile_shape;
             cfg.diagnostic_view = app.view;
-            cfg.tile_budget_pct = app.tile_budget_pct;
+            cfg.tile_budget_pct = effective_budget_pct;
             cfg.shader_load_iters = active_iters;
             cfg.load_kind = app.load_kind;
             cfg.coarse_blur_enabled = app.calibrator.active ? false : app.coarse_blur_enabled;
             cfg.leading_edge_enabled = app.leading_edge_enabled;
-            cfg.cache_reuse_enabled = app.calibrator.active ? false : app.cache_reuse_enabled;
+            cfg.cache_reuse_enabled = effective_cache_reuse;
             cfg.tile_grid_enabled = app.tile_grid_enabled;
             cfg.pbr_enabled = app.pbr_enabled;
             cfg.light_inval_enabled = app.light_inval_enabled;
@@ -851,6 +971,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 if (!app.calibrator.active) {
                     renderer.invalidate_cache();
                 }
+            } else if (!app.calibrator.active) {
+                app.governor.observe(exec, app.pacer.target_period_us(), snapshot.discontinuity);
             }
             if (active_cap_tag > 0u) {
                 publisher.record_capture(active_cap_tag, frame_id);
@@ -913,18 +1035,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 std::snprintf(
                     line2,
                     sizeof(line2),
-                    "GPU F:%.2f Q:%.2f E:%.2f P:%.2fMS  PBR:%s LINV:%s LD:%d%%",
+                    "GPU F:%.2f Q:%.2f E:%.2f P:%.2fMS  GOV:%s LD:%d%%",
                     exec.feeder_gpu_us >= 0 ? exec.feeder_gpu_us * 0.001 : 0.0,
                     exec.queue_gpu_us >= 0 ? exec.queue_gpu_us * 0.001 : 0.0,
                     exec.execute_gpu_us >= 0 ? exec.execute_gpu_us * 0.001 : 0.0,
                     exec.present_gpu_us >= 0 ? exec.present_gpu_us * 0.001 : 0.0,
-                    app.pbr_enabled ? "ON" : "OFF",
-                    app.light_inval_enabled ? "ON" : "OFF",
+                    app.governor.enabled ? (app.governor.bypass_active ? "BYP" : "AUTO") : "MAN",
                     app.load_pct);
                 std::snprintf(
                     line3,
                     sizeof(line3),
-                    "[SPC]4D [8]DYNLT [G]CLEAN [I]LINV [J]PBR [U]FULL [F1-F5]");
+                    "[SPC]4D [8]DYNLT [G]CLN [H]GOV [C]CUT [U]FULL [F1-F5]");
                 write_hud_line(hud.lines[0], line0);
                 write_hud_line(hud.lines[1], line1);
                 write_hud_line(hud.lines[2], line2);
@@ -950,6 +1071,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 app.tile_grid_enabled,
                 app.pbr_enabled,
                 app.light_inval_enabled,
+                app.governor.enabled,
+                app.governor.bypass_active,
+                effective_budget_pct,
+                static_cast<std::int64_t>(std::llround(app.governor.estimated_full_us)),
                 app.stress_level,
                 app.load_pct,
                 app.load_kind,

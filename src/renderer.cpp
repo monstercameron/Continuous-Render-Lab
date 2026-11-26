@@ -1100,7 +1100,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     const std::uint32_t morton_limit = morton_side * morton_side;
 
     const bool use_prev = config.cache_reuse_enabled && has_valid_cache_ && !config.snapshot.discontinuity;
-    const std::uint32_t effective_budget = use_prev
+    const std::uint32_t effective_budget = config.cache_reuse_enabled
         ? std::max<std::uint32_t>(1u, (total_tiles * static_cast<std::uint32_t>(std::clamp(config.tile_budget_pct, 1, 100))) / 100u)
         : total_tiles;
 

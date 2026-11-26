@@ -206,6 +206,10 @@ int command_status(std::uint32_t pid) {
         << ",\"tile_grid\":" << (std::atomic_ref<const std::int32_t>(s->tile_grid_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"pbr\":" << (std::atomic_ref<const std::int32_t>(s->pbr_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"light_inval\":" << (std::atomic_ref<const std::int32_t>(s->light_inval_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"governor\":{\"enabled\":" << (std::atomic_ref<const std::int32_t>(s->governor_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"bypass\":" << (std::atomic_ref<const std::int32_t>(s->governor_bypass_active).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"effective_budget_pct\":" << std::atomic_ref<const std::int32_t>(s->governor_effective_budget_pct).load(std::memory_order_acquire)
+        << ",\"est_full_us\":" << std::atomic_ref<const std::int64_t>(s->governor_est_full_us).load(std::memory_order_acquire) << "}"
         << ",\"load\":{\"pct\":" << std::atomic_ref<const std::int32_t>(s->load_pct).load(std::memory_order_acquire)
         << ",\"kind\":\"" << continuous_render_lab::load_kind_name(static_cast<continuous_render_lab::LoadKind>(std::atomic_ref<const std::int32_t>(s->load_kind).load(std::memory_order_acquire))) << "\""
         << ",\"calibrated\":" << (std::atomic_ref<const std::int32_t>(s->load_calibrated).load(std::memory_order_acquire) != 0 ? "true" : "false")
@@ -326,7 +330,7 @@ int command_set(std::uint32_t pid, std::string_view key, std::string_view value)
         else if (value == "8x16") encoded = 5;
         else if (value == "16x8") encoded = 6;
         else { std::cout << "{\"ok\":false,\"error\":\"invalid tile_shape\"}\n"; return 1; }
-    } else if (key == "tile_budget") {
+    } else if (key == "tile_budget" || key == "budget") {
         cmd = continuous_render_lab::ControlCommand::set_tile_budget_pct;
         encoded = std::stoi(std::string(value));
     } else if (key == "coarse_blur") {
@@ -346,6 +350,9 @@ int command_set(std::uint32_t pid, std::string_view key, std::string_view value)
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "light_inval") {
         cmd = continuous_render_lab::ControlCommand::set_light_inval;
+        encoded = (value == "on" || value == "1") ? 1 : 0;
+    } else if (key == "governor") {
+        cmd = continuous_render_lab::ControlCommand::set_governor;
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "load_pct") {
         cmd = continuous_render_lab::ControlCommand::set_load_pct;
@@ -469,6 +476,14 @@ int main(int argc, char** argv) {
         const int tag = argc >= 4 ? std::stoi(argv[3]) : 1;
         send_control(pid, continuous_render_lab::ControlCommand::capture_frame, tag);
         std::cout << "{\"ok\":true,\"action\":\"capture\",\"tag\":" << tag << "}\n";
+        return 0;
+    }
+    if (command == "cut") {
+        if (!send_control(pid, continuous_render_lab::ControlCommand::trigger_cut, 1)) {
+            std::cout << "{\"ok\":false,\"error\":\"instance not found\"}\n";
+            return 1;
+        }
+        std::cout << "{\"ok\":true,\"action\":\"cut\"}\n";
         return 0;
     }
     if (command == "stop") {
