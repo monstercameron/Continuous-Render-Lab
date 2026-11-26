@@ -99,9 +99,36 @@ float scene_distance_occluders(float3 world_position, float3 ball_center) {
     return min(nearest, rail_distance);
 }
 
-float2 scene_distance(float3 world_position, float3 ball_center, float3 light0_pos, bool include_lamp) {
-    float2 nearest = scene_distance_geometry(world_position, ball_center);
-    if (include_lamp) {
+float2 scene_distance_primary(float3 world_position, float3 ball_center, float3 light0_pos, bool skip_ball, bool skip_lamp) {
+    float2 nearest = float2(world_position.y, 1.0);
+    float wall_distance = 4.2 - abs(world_position.x);
+    if (wall_distance < nearest.x) nearest = float2(wall_distance, 2.0);
+    float ceiling_distance = 3.8 - world_position.y;
+    if (ceiling_distance < nearest.x) nearest = float2(ceiling_distance, 2.0);
+    float end_wall_distance = 28.0 - world_position.z;
+    if (end_wall_distance < nearest.x) nearest = float2(end_wall_distance, 3.0);
+
+    float3 pillar_bounds_offset = abs(world_position - float3(0.0, 1.7, 13.4)) - float3(2.20, 1.75, 6.80);
+    float pillar_bounds_distance = length(max(pillar_bounds_offset, 0.0));
+    if (pillar_bounds_distance < nearest.x) {
+        [unroll]
+        for (int pillar_index = 0; pillar_index < 5; ++pillar_index) {
+            float pillar_z = 7.2 + pillar_index * 3.1;
+            float pillar_x = (pillar_index % 2 == 0) ? -1.85 : 1.85;
+            float pillar_distance = box_distance(world_position - float3(pillar_x, 1.7, pillar_z), float3(0.22, 1.7, 0.22));
+            if (pillar_distance < nearest.x) nearest = float2(pillar_distance, 4.0);
+        }
+    }
+
+    if (!skip_ball) {
+        float ball_distance = length(world_position - ball_center) - 0.72;
+        if (ball_distance < nearest.x) nearest = float2(ball_distance, 5.0);
+    }
+
+    float rail_distance = box_distance(world_position - float3(2.8, 1.25, 18.0), float3(0.03, 1.25, 4.2));
+    if (rail_distance < nearest.x) nearest = float2(rail_distance, 6.0);
+
+    if (!skip_lamp) {
         float lamp_distance = length(world_position - light0_pos) - 0.16;
         if (lamp_distance < nearest.x) nearest = float2(lamp_distance, 7.0);
     }
@@ -110,11 +137,31 @@ float2 scene_distance(float3 world_position, float3 ball_center, float3 light0_p
 
 float3 surface_normal(float3 world_position, float3 ball_center) {
     const float2 offset = float2(0.003, -0.003);
-    return normalize(
+    float3 grad =
         offset.xyy * scene_distance_geometry(world_position + offset.xyy, ball_center).x +
         offset.yyx * scene_distance_geometry(world_position + offset.yyx, ball_center).x +
         offset.yxy * scene_distance_geometry(world_position + offset.yxy, ball_center).x +
-        offset.xxx * scene_distance_geometry(world_position + offset.xxx, ball_center).x);
+        offset.xxx * scene_distance_geometry(world_position + offset.xxx, ball_center).x;
+    return normalize(grad + float3(0.0, 1e-6, 0.0));
+}
+
+float3 analytic_or_sdf_normal(float3 world_position, uint mat_id, float3 ball_center) {
+    if (mat_id == 1u) {
+        return float3(0.0, 1.0, 0.0);
+    }
+    if (mat_id == 3u) {
+        return float3(0.0, 0.0, -1.0);
+    }
+    if (mat_id == 2u) {
+        if (world_position.y > 3.72) {
+            return float3(0.0, -1.0, 0.0);
+        }
+        return float3(world_position.x > 0.0 ? -1.0 : 1.0, 0.0, 0.0);
+    }
+    if (mat_id == 5u) {
+        return normalize(world_position - ball_center + float3(0.0, 1e-6, 0.0));
+    }
+    return surface_normal(world_position, ball_center);
 }
 
 float3 fallback_surface_color(float3 world_position, float material, float3 ball_center) {
@@ -165,11 +212,11 @@ void compute_surface_uv_tbn(
     }
     if (mat_id == 2u) {
         if (abs(geom_normal.y) > 0.7) {
-            out_uv = world_position.xz * 0.35;
+            out_uv = float2(world_position.x * 0.35, frac(world_position.z * 0.25) * 0.68 + 0.14);
             out_tangent = float3(1.0, 0.0, 0.0);
             out_bitangent = float3(0.0, 0.0, 1.0);
         } else {
-            out_uv = float2(world_position.z, world_position.y) * 0.45;
+            out_uv = float2(world_position.z * 0.45, saturate(world_position.y / 3.8));
             out_tangent = float3(0.0, 0.0, 1.0);
             out_bitangent = float3(0.0, 1.0, 0.0);
         }
@@ -218,36 +265,45 @@ void compute_surface_uv_tbn(
 }
 
 float3 aces_tonemap(float3 x) {
-    float3 v = max(x, 0.0);
-    return saturate((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14));
+    float3 safe_x = (any(isnan(x)) || any(isinf(x))) ? float3(0.0, 0.0, 0.0) : clamp(x, 0.0, 64.0);
+    return saturate((safe_x * (2.51 * safe_x + 0.03)) / (safe_x * (2.43 * safe_x + 0.59) + 0.14));
 }
 
-float trace_soft_shadow(float3 origin, float3 light_pos, float3 ball_center, int max_steps) {
+float trace_soft_shadow(float3 origin, float3 light_pos, float3 ball_center, int max_steps, float target_stop_radius) {
     float3 to_light = light_pos - origin;
     float max_dist = length(to_light);
-    if (max_dist < 0.08) return 1.0;
-    float3 dir = to_light / max_dist;
-    float t = 0.04;
+    float limit_dist = max_dist - target_stop_radius;
+    if (limit_dist <= 0.05) return 1.0;
+    float3 dir = to_light / max(max_dist, 1e-4);
+    float t = 0.05;
+    float prev_d = 1e6;
     float shadow = 1.0;
     [loop]
     for (int i = 0; i < max_steps; ++i) {
         float d = scene_distance_geometry(origin + dir * t, ball_center).x;
         if (d < 0.004) return 0.0;
-        shadow = min(shadow, saturate(10.0 * d / t));
+        float y = (d * d) / max(2.0 * prev_d, 1e-4);
+        float d_corr = sqrt(max(0.0, d * d - y * y));
+        shadow = min(shadow, saturate(10.0 * d_corr / max(0.02, t - y)));
+        prev_d = d;
         t += clamp(d, 0.035, 0.42);
-        if (t >= max_dist - 0.14) break;
+        if (t >= limit_dist) break;
     }
     return saturate(shadow);
 }
 
 float trace_directional_soft_shadow(float3 origin, float3 dir, float3 ball_center) {
-    float t = 0.05;
+    float t = 0.06;
+    float prev_d = 1e6;
     float shadow = 1.0;
     [loop]
     for (int i = 0; i < 24; ++i) {
         float d = scene_distance_occluders(origin + dir * t, ball_center);
         if (d < 0.004) return 0.0;
-        shadow = min(shadow, saturate(9.0 * d / t));
+        float y = (d * d) / max(2.0 * prev_d, 1e-4);
+        float d_corr = sqrt(max(0.0, d * d - y * y));
+        shadow = min(shadow, saturate(9.0 * d_corr / max(0.02, t - y)));
+        prev_d = d;
         t += clamp(d, 0.04, 0.55);
         if (t > 12.0) break;
     }
@@ -310,7 +366,7 @@ float3 evaluate_cook_torrance(
     float3 f0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
     float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vdoth, 5.0);
 
-    float3 specular = (d_ggx * g_smith * fresnel) / max(4.0 * ndotv * ndotl, 0.001);
+    float3 specular = min((d_ggx * g_smith * fresnel) / max(4.0 * ndotv * ndotl, 0.004), 6.0);
     float3 kd = (1.0 - fresnel) * (1.0 - metallic);
     float3 diffuse = kd * albedo * (1.0 / 3.14159265);
     return (diffuse + specular) * radiance * ndotl;
@@ -327,9 +383,10 @@ float3 evaluate_pbr_shading(
         return float3(2.8, 2.0, 0.95);
     }
 
-    float3 geom_normal = surface_normal(world_position, ball_center);
+    float3 geom_normal = analytic_or_sdf_normal(world_position, mat_id, ball_center);
     bool pbr_enabled = prev_light1_pos_pbr.w > 0.5;
-    float3 view_dir = normalize(ray_origin - world_position);
+    float3 to_cam = ray_origin - world_position;
+    float3 view_dir = to_cam * rsqrt(max(dot(to_cam, to_cam), 1e-6));
 
     float3 albedo = fallback_surface_color(world_position, (float)mat_id, ball_center);
     float3 normal = geom_normal;
@@ -343,6 +400,9 @@ float3 evaluate_pbr_shading(
         float3 bitangent;
         float uv_scale;
         compute_surface_uv_tbn(world_position, geom_normal, mat_id, ball_center, tex_uv, tex_slice, tangent, bitangent, uv_scale);
+        float3 ortho_t = tangent - geom_normal * dot(tangent, geom_normal);
+        tangent = ortho_t * rsqrt(max(dot(ortho_t, ortho_t), 1e-6));
+        bitangent = cross(geom_normal, tangent);
 
         float pixel_world_size = max(linear_view_depth * camera_position_tan_y.w * camera_forward_rcp_height.w * 2.0, 1e-4);
         float incidence = max(abs(dot(geom_normal, view_dir)), 0.18);
@@ -357,58 +417,69 @@ float3 evaluate_pbr_shading(
         float2 n_xy = nr_sample.rg * 2.0 - 1.0;
         float n_z = sqrt(saturate(1.0 - dot(n_xy, n_xy)));
         normal = normalize(tangent * (n_xy.x * 0.85) + bitangent * (n_xy.y * 0.85) + geom_normal * n_z);
-        roughness = clamp(nr_sample.b, 0.06, 0.95);
+        roughness = clamp(nr_sample.b, 0.10, 0.95);
         metallic = saturate(nr_sample.a);
     }
 
     float3 key_dir = float3(-0.45966, 0.77942, -0.41969);
-    float key_shadow = trace_directional_soft_shadow(world_position + geom_normal * 0.035, key_dir, ball_center);
+    float key_ndotl_geom = dot(geom_normal, key_dir);
+    float key_shadow = (key_ndotl_geom > 0.01)
+        ? trace_directional_soft_shadow(world_position + geom_normal * 0.045, key_dir, ball_center)
+        : 0.0;
     float ao = compute_sdf_ao(world_position, geom_normal, ball_center);
     float3 color = evaluate_cook_torrance(normal, view_dir, key_dir, float3(1.15, 1.24, 1.38) * key_shadow, albedo, roughness, metallic);
 
-    float ndotv = max(dot(normal, view_dir), 0.001);
+    float ndotv = max(dot(normal, view_dir), 0.02);
     float hemi = normal.y * 0.5 + 0.5;
     float3 f0_amb = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
     float3 f_ibl = f0_amb + (max(float3(1.0 - roughness, 1.0 - roughness, 1.0 - roughness), f0_amb) - f0_amb) * pow(1.0 - ndotv, 5.0);
     float3 kd_ibl = (1.0 - f_ibl) * (1.0 - metallic);
     float3 ambient_env = lerp(float3(0.028, 0.038, 0.052), float3(0.095, 0.130, 0.175), hemi) * ao;
     float3 refl_dir = reflect(-view_dir, normal);
-    float spec_ao = saturate(pow(ndotv + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
+    float spec_ao = saturate(pow(ndotv + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao) * ao;
     float3 env_spec = sample_corridor_env(refl_dir, roughness) * f_ibl * spec_ao * (1.0 - roughness * 0.55);
     color += kd_ibl * albedo * ambient_env + env_spec;
 
     float3 l0_vec = light0_pos_radius.xyz - world_position;
     float l0_dist = length(l0_vec);
     float l0_rad = light0_pos_radius.w;
-    if (l0_dist < l0_rad) {
-        float falloff = saturate(1.0 - l0_dist / l0_rad);
-        float atten = (falloff * falloff * 34.0) / (0.35 + l0_dist * l0_dist * 0.32);
-        float shadow0 = trace_soft_shadow(world_position + geom_normal * 0.035, light0_pos_radius.xyz, ball_center, 28);
-        color += evaluate_cook_torrance(
-            normal,
-            view_dir,
-            l0_vec / max(l0_dist, 1e-4),
-            float3(1.0, 0.65, 0.26) * atten * shadow0,
-            albedo,
-            roughness,
-            metallic);
+    if (l0_dist < l0_rad && l0_dist > 0.02) {
+        float3 l0_dir = l0_vec / l0_dist;
+        float l0_geom_dot = dot(geom_normal, l0_dir);
+        if (l0_geom_dot > 0.005) {
+            float falloff = saturate(1.0 - l0_dist / l0_rad);
+            float atten = (falloff * falloff * 32.0) / (0.35 + l0_dist * l0_dist * 0.34);
+            float shadow0 = trace_soft_shadow(world_position + geom_normal * 0.045, light0_pos_radius.xyz, ball_center, 28, 0.20);
+            color += evaluate_cook_torrance(
+                normal,
+                view_dir,
+                l0_dir,
+                float3(1.0, 0.65, 0.26) * atten * shadow0,
+                albedo,
+                roughness,
+                metallic);
+        }
     }
 
     float3 l1_vec = light1_pos_radius.xyz - world_position;
     float l1_dist = length(l1_vec);
     float l1_rad = light1_pos_radius.w;
-    if (l1_dist < l1_rad && mat_id != 5u) {
-        float falloff = saturate(1.0 - l1_dist / l1_rad);
-        float atten = (falloff * falloff * 14.0) / (0.35 + l1_dist * l1_dist * 0.45);
-        float shadow1 = trace_soft_shadow(world_position + geom_normal * 0.035, light1_pos_radius.xyz, ball_center, 20);
-        color += evaluate_cook_torrance(
-            normal,
-            view_dir,
-            l1_vec / max(l1_dist, 1e-4),
-            float3(0.18, 0.82, 1.0) * atten * shadow1,
-            albedo,
-            roughness,
-            metallic);
+    if (l1_dist < l1_rad && l1_dist > 0.02 && mat_id != 5u) {
+        float3 l1_dir = l1_vec / l1_dist;
+        float l1_geom_dot = dot(geom_normal, l1_dir);
+        if (l1_geom_dot > 0.005) {
+            float falloff = saturate(1.0 - l1_dist / l1_rad);
+            float atten = (falloff * falloff * 16.0) / (0.35 + l1_dist * l1_dist * 0.45);
+            float shadow1 = trace_soft_shadow(world_position + geom_normal * 0.045, light1_pos_radius.xyz, ball_center, 20, 0.78);
+            color += evaluate_cook_torrance(
+                normal,
+                view_dir,
+                l1_dir,
+                float3(0.18, 0.84, 1.0) * atten * shadow1,
+                albedo,
+                roughness,
+                metallic);
+        }
     }
 
     return lerp(color, float3(0.032, 0.050, 0.072), saturate(distance_travelled * (1.0 / 54.0)));
@@ -617,14 +688,21 @@ void tile_feeder_score_main(
                 + camera_up * (ndc.y * camera_position_tan_y.w)
                 + camera_forward);
             float3 ball_center = ball_center_stress.xyz;
+            bool skip_ball = length(camera_position - ball_center) < 0.88;
+            bool skip_lamp = length(camera_position - light0_pos_radius.xyz) < 0.32;
 
-            float distance_travelled = 0.0;
+            float distance_travelled = 0.08;
             float material = 0.0;
-            float3 world_position = camera_position;
+            float3 world_position = camera_position + direction * distance_travelled;
             [loop]
             for (int step_index = 0; step_index < 84; ++step_index) {
                 world_position = camera_position + direction * distance_travelled;
-                float2 distance_sample = scene_distance(world_position, ball_center, light0_pos_radius.xyz, true);
+                float2 distance_sample = scene_distance_primary(world_position, ball_center, light0_pos_radius.xyz, skip_ball, skip_lamp);
+                if (distance_sample.x < 0.0) {
+                    distance_travelled += max(-distance_sample.x, 0.05);
+                    if (distance_travelled > 36.0) break;
+                    continue;
+                }
                 if (distance_sample.x < 0.003) {
                     material = distance_sample.y;
                     break;
@@ -659,7 +737,8 @@ void tile_feeder_score_main(
                 }
 
                 if (light_inval_enabled && mat_id != 7u) {
-                    float r0_sq = light0_pos_radius.w * light0_pos_radius.w;
+                    float r0_eff = light0_pos_radius.w * 0.84;
+                    float r0_sq = r0_eff * r0_eff;
                     if (light0_moved) {
                         float3 d0_curr = world_position - light0_pos_radius.xyz;
                         float3 d0_prev = world_position - prev_light0_pos_inval.xyz;
@@ -668,7 +747,8 @@ void tile_feeder_score_main(
                         }
                     }
                     if (!pixel_light_dirty && light1_moved && mat_id != 5u) {
-                        float r1_sq = light1_pos_radius.w * light1_pos_radius.w;
+                        float r1_eff = light1_pos_radius.w * 0.86;
+                        float r1_sq = r1_eff * r1_eff;
                         float3 d1_curr = world_position - light1_pos_radius.xyz;
                         float3 d1_prev = world_position - prev_light1_pos_pbr.xyz;
                         if (dot(d1_curr, d1_curr) < r1_sq || dot(d1_prev, d1_prev) < r1_sq) {
@@ -814,7 +894,7 @@ void tile_feeder_score_main(
                     if (mat_id == 7u) {
                         cached_color = float3(1.0, 0.85, 0.45);
                     } else {
-                        float3 n_fb = surface_normal(world_position, ball_center);
+                        float3 n_fb = analytic_or_sdf_normal(world_position, mat_id, ball_center);
                         float3 base_alb = fallback_surface_color(world_position, material, ball_center);
                         if (prev_light1_pos_pbr.w > 0.5) {
                             float2 c_uv;

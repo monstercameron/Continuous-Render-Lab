@@ -1,5 +1,18 @@
 # Development log
 
+## v0.5.1 — Fix ball-interior camera pass-through NaN/clipping, `light1` self-shadowing, Aaltonen soft shadows, corner fireflies, and effective-radius light invalidation
+
+- Refined lighting quality, shadow accuracy, and camera-object pass-through stability (`shaders/tile_uarch.hlsl`, `src/renderer.cpp`, `CMakeLists.txt`):
+  1. **Clean Camera Pass-Through for Ball, Lamp & Solid Geometry**: primary raymarching (`scene_distance_primary`) now starts at a `0.08 m` near-clip plane, cleanly skips the ball when `length(camera_position - ball_center) < 0.88` (and lamp `< 0.32`), marches cleanly past any negative interior SDF instead of breaking at `t = 0`, guards `view_dir` with `rsqrt(max(dot, 1e-6))`, and sanitizes `aces_tonemap` against `NaN`/`Inf` so passing straight through the sphere never produces black/NaN flashes or corrupts the persistent cache.
+  2. **Restored `light1` Cyan Sphere Light & Shadows**: `trace_soft_shadow` previously marched to `max_dist - 0.14` toward `light1` (`ball_center`), hitting the `0.72 m` sphere itself and returning `shadow1 = 0.0` everywhere. Adding `target_stop_radius` (`0.78` for `light1`, `0.20` for `light0`) restored the sphere's cyan floor/pillar illumination and cast pillar shadows.
+  3. **Aaltonen Quadratic Penumbra Soft Shadows**: upgraded `trace_soft_shadow` and `trace_directional_soft_shadow` to Sebastian Aaltonen's improved SDF penumbra estimator with geometric `ndotl > 0` culling and `0.045 m` normal offset, eliminating shadow banding and grazing self-shadow acne.
+  4. **Zero Floor-Wall Corner Fireflies & Clean Architectural Wall/Ceiling UVs**: replaced finite-difference normals on room planes and the sphere with exact `analytic_or_sdf_normal`, orthonormalized `TBN`, clamped single-bounce GGX specular (`<= 6.0`), strengthened corner `spec_ao *= ao`, and mapped brick wall UVs cleanly so ceiling panels never display wall trim stripes.
+  5. **Effective-Radius Light Invalidation (`light0: 6.5 m`, `light1: 3.2 m`, `0.84×/0.86×` effective invalidation radius)**: stopped wasting tile budget on invisible `< 0.5%` edge falloff tiles, cutting `dynamic_light` light-dirty tiles from `3,459 → 1,447` and raising cache reuse from `11.2% → 64.6%` (`slow_object`: `93.3%` cached, `evicted = 0`).
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, and live visual captures on **NVIDIA RTX Spark N1X** (`1280×720`, `120 Hz`, `16×16` tiles, `18%` budget):
+  - `slow_object`: **`3,360 / 3,600` (`93.3%`) cached**, `240` shaded, `0` evicted, zero corner fireflies, crisp warm + cyan + skylight soft shadows.
+  - `dynamic_light`: **`2,153–2,326 / 3,600` (`60–65%`) cached**, `648` shaded, cyan sphere glow + sweeping warm lamp pillar shadows verified cleanly.
+  - `forward_foe` ball pass-through: `614` shaded, `0` evicted, zero `NaN`/clipping glitches.
+
 ## v0.5.0 — Full multi-light ray-marched soft shadows, 5-tap SDF contact AO, Schlick-Fresnel corridor IBL, ACES Filmic PBR, and shadow-footprint tile invalidation
 
 - Upgraded lighting, shadows, and PBR material response (`shaders/tile_uarch.hlsl`, `src/renderer.cpp`, `CMakeLists.txt`) to full physically based shading with real-time shadows on every light source:
