@@ -83,10 +83,10 @@ int print_help() {
         << "{\"ok\":true,\"schema_version\":2,\"app\":\"continuous_render_cli\",\"version\":\""
         << CONTINUOUS_RENDER_VERSION
         << "\",\"commands\":[\"help\",\"version\",\"capabilities\",\"start\",\"instances\",\"status\",\"trace\",\"set\",\"toggle\",\"calibrate\",\"resize\",\"pause\",\"resume\",\"reset\",\"step\",\"capture\",\"stop\"],"
-        << "\"set_keys\":{\"scenario\":[\"slow_object\",\"full_motion_4d\",\"pan_right\",\"pan_left\",\"tilt_up\",\"tilt_down\",\"forward_foe\",\"manual\"],"
+        << "\"set_keys\":{\"scenario\":[\"slow_object\",\"full_motion_4d\",\"pan_right\",\"pan_left\",\"tilt_up\",\"tilt_down\",\"forward_foe\",\"dynamic_light\",\"manual\"],"
         << "\"view\":[\"tiles_4d\",\"final\",\"priority_4d\",\"dims_split\"],"
         << "\"tile_shape\":[\"16x16\",\"8x8\",\"32x32\",\"4x16\",\"16x4\",\"8x16\",\"16x8\"],"
-        << "\"tile_budget\":\"1..100\",\"coarse_blur\":[\"on\",\"off\"],\"leading_edge\":[\"on\",\"off\"],\"cache_reuse\":[\"on\",\"off\"],\"tile_grid\":[\"on\",\"off\"],"
+        << "\"tile_budget\":\"1..100\",\"coarse_blur\":[\"on\",\"off\"],\"leading_edge\":[\"on\",\"off\"],\"cache_reuse\":[\"on\",\"off\"],\"tile_grid\":[\"on\",\"off\"],\"pbr\":[\"on\",\"off\"],\"light_inval\":[\"on\",\"off\"],"
         << "\"load_pct\":\"0..300\",\"load_kind\":[\"alu\",\"ray_bw\"],"
         << "\"stress\":\"0..64\",\"overlay\":[\"on\",\"off\"],\"vsync\":[\"on\",\"off\"],"
         << "\"pacer\":[\"deadline\",\"vsync_only\",\"unlocked\"],\"target_fps\":\"0..500\",\"fixed_dt_us\":\"0..100000\"}}\n";
@@ -204,6 +204,8 @@ int command_status(std::uint32_t pid) {
         << ",\"leading_edge\":" << (std::atomic_ref<const std::int32_t>(s->leading_edge_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"cache_reuse\":" << (std::atomic_ref<const std::int32_t>(s->cache_reuse_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"tile_grid\":" << (std::atomic_ref<const std::int32_t>(s->tile_grid_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"pbr\":" << (std::atomic_ref<const std::int32_t>(s->pbr_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"light_inval\":" << (std::atomic_ref<const std::int32_t>(s->light_inval_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"load\":{\"pct\":" << std::atomic_ref<const std::int32_t>(s->load_pct).load(std::memory_order_acquire)
         << ",\"kind\":\"" << continuous_render_lab::load_kind_name(static_cast<continuous_render_lab::LoadKind>(std::atomic_ref<const std::int32_t>(s->load_kind).load(std::memory_order_acquire))) << "\""
         << ",\"calibrated\":" << (std::atomic_ref<const std::int32_t>(s->load_calibrated).load(std::memory_order_acquire) != 0 ? "true" : "false")
@@ -228,6 +230,7 @@ int command_status(std::uint32_t pid) {
         << ",\"starved_trailing\":" << starved_tiles
         << ",\"evicted\":" << evicted_tiles
         << ",\"leading_edge_admitted\":" << leading_admitted
+        << ",\"light_invalidated\":" << std::atomic_ref<const std::uint32_t>(s->last_light_invalidated_tiles).load(std::memory_order_acquire)
         << ",\"dirty_pixels\":" << dirty_px
         << ",\"shaded_pixels\":" << shaded_px
         << ",\"invalidation_amp\":" << (dirty_px > 0u ? (static_cast<double>(shaded_px) / static_cast<double>(dirty_px)) : 1.0)
@@ -303,7 +306,8 @@ int command_set(std::uint32_t pid, std::string_view key, std::string_view value)
         else if (value == "tilt_up") encoded = 4;
         else if (value == "tilt_down") encoded = 5;
         else if (value == "forward_foe") encoded = 6;
-        else if (value == "manual") encoded = 7;
+        else if (value == "dynamic_light") encoded = 7;
+        else if (value == "manual") encoded = 8;
         else { std::cout << "{\"ok\":false,\"error\":\"invalid scenario\"}\n"; return 1; }
     } else if (key == "view") {
         cmd = continuous_render_lab::ControlCommand::set_diagnostic_view;
@@ -336,6 +340,12 @@ int command_set(std::uint32_t pid, std::string_view key, std::string_view value)
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "tile_grid") {
         cmd = continuous_render_lab::ControlCommand::set_tile_grid;
+        encoded = (value == "on" || value == "1") ? 1 : 0;
+    } else if (key == "pbr") {
+        cmd = continuous_render_lab::ControlCommand::set_pbr_enabled;
+        encoded = (value == "on" || value == "1") ? 1 : 0;
+    } else if (key == "light_inval") {
+        cmd = continuous_render_lab::ControlCommand::set_light_inval;
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "load_pct") {
         cmd = continuous_render_lab::ControlCommand::set_load_pct;

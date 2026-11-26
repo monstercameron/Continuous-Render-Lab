@@ -1,5 +1,16 @@
 # Development log
 
+## v0.4.0 — Tile-based Cook-Torrance GGX PBR lighting, 512×512×4 mipmapped D3D12 Texture2DArray materials, dynamic soft shadows, and per-tile light/specular invalidation
+
+- Upgraded the Tile µarch execution kernel (`shaders/tile_uarch.hlsl`, `src/renderer.h`, `src/renderer.cpp`, `src/simulation.h`, `src/main.cpp`, `src/cli.cpp`, `src/runtime_state.h`) to real tile-based PBR shading and hardware texture filtering:
+  1. **Mipmapped 2D PBR Texture Arrays (`create_pbr_textures`)**: generates and uploads two `512×512 × 4 slices × 10 mips` `DXGI_FORMAT_R8G8B8A8_UNORM` `Texture2DArray` resources (`pbr_albedo_array_`, `pbr_normal_rough_array_`) covering tiled concrete with glossy wet puddles, architectural brickwork with brushed metal trim, industrial hazard-striped metal with rivets, and carbon-weave clearcoat tech panels, complete with Sobel tangent-space normal maps and box-filtered mip chains.
+  2. **Compute `SampleGrad` (8× Anisotropic) + Cook-Torrance GGX PBR + Ray-Marched Soft Shadows**: `tile_execute_main` computes analytical screen-space UV differentials (`ddx_uv`/`ddy_uv`) for 8× anisotropic `SampleGrad` sampling, evaluates metallic-roughness GGX BRDF + hemispheric env specular, and marches 24-step soft shadows for a warm moving dynamic lamp (`light0`) plus a cool cyan sphere accent light (`light1`).
+  3. **Per-Tile Light-Volume & Specular Invalidation (`I` / `light_inval`, `8` / `dynamic_light`, `J` / `pbr`)**: `tile_feeder_score_main` checks active/previous light bounding spheres (`light0` `5.0 m` warm sweeping shadow lamp, `light1` `2.8 m` cyan sphere light) and camera translation over glossy surfaces (`mat_id` 1 & 4), dirtying only tiles touched by moving lights/shadows while leaving unlit static tiles cached (`0` PBR shading cost). Exposed `tile_uarch.light_invalidated` in CLI `status`.
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds (all 5 SM 6.0 DXIL shaders), Debug D3D12 Debug Layer clean pass (`dynamic_light`: `2,895 / 3,600` = `80.4%` cached, `691` light-invalidated tiles, `1.08×` invalidation amp, `execute: 76 µs`, `0` D3D12 errors), and Release real-PBR benchmarks on **NVIDIA RTX Spark N1X** (`1280×720`, `16×16` tiles, `load=0%` with zero synthetic stress):
+  - `slow_object`: Fullscreen PBR `543.7 µs` (`exec: 218 µs`) vs. Tile PBR `400.4 µs` (`exec: 49 µs`, **`4.45×` shading savings**, `1.36×` net; `3,342 / 3,600` = **`92.8%` cached**, `258` tiles shaded covering sphere + cyan light pool).
+  - `dynamic_light`: Fullscreen PBR `456.4 µs` (`exec: 190 µs`) vs. Tile PBR `411.9 µs` (`exec: 118 µs`, `1.11×` net at `25%` budget; `40–80%` of room cached depending on lamp depth).
+  - `full_motion_4d`: Fullscreen PBR `505.6 µs` (`exec: 296 µs`) vs. Tile PBR `360.9 µs` (`exec: 33 µs`, **`8.97×` shading savings**, `1.40×` net).
+
 ## v0.3.1 — Instant `G` / `tile_grid` toggle to view the clean rendered image without tile grid or update-highlight flicker
 
 - Added a dedicated 1-key **`G`** toggle (`tile_grid_enabled`, CLI `set <pid> tile_grid on|off`) across `src/runtime_state.h`, `src/renderer.h`, `src/renderer.cpp`, `shaders/present.hlsl`, `src/main.cpp`, `src/cli.cpp`, and `README.md`.

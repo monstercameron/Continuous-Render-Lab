@@ -50,6 +50,8 @@ struct SceneSnapshot {
     CameraBasis previous_camera;
     Float3 ball_center;
     Float3 previous_ball_center;
+    Float3 light0_position;
+    Float3 previous_light0_position;
     MotionTelemetry4D motion_4d;
     bool discontinuity;
 };
@@ -66,6 +68,9 @@ inline CameraBasis make_camera_basis(Float3 position, float yaw_radians, float p
 }
 
 inline Float3 evaluate_ball_center(double scene_time_seconds, DemoScenario scenario) {
+    if (scenario == DemoScenario::dynamic_light) {
+        return Float3{1.15f, 1.05f, 10.8f};
+    }
     if (scenario == DemoScenario::slow_object) {
         const float x = static_cast<float>(2.15 * std::sin(scene_time_seconds * 0.55));
         const float y = static_cast<float>(1.45 + 0.35 * std::sin(scene_time_seconds * 0.85));
@@ -73,6 +78,22 @@ inline Float3 evaluate_ball_center(double scene_time_seconds, DemoScenario scena
     }
     const float x = static_cast<float>(1.65 * std::sin(scene_time_seconds * 0.75));
     return Float3{x, 1.35f, 11.4f};
+}
+
+inline Float3 evaluate_light0_position(double scene_time_seconds, DemoScenario scenario) {
+    if (scenario == DemoScenario::slow_object) {
+        return Float3{-2.2f, 2.55f, 9.2f};
+    }
+    if (scenario == DemoScenario::dynamic_light) {
+        const float x = static_cast<float>(2.65 * std::sin(scene_time_seconds * 0.95));
+        const float y = static_cast<float>(2.15 + 0.55 * std::cos(scene_time_seconds * 1.3));
+        const float z = static_cast<float>(10.2 + 3.4 * std::cos(scene_time_seconds * 0.65));
+        return Float3{x, y, z};
+    }
+    const float x = static_cast<float>(2.1 * std::sin(scene_time_seconds * 0.75));
+    const float y = static_cast<float>(2.35 + 0.35 * std::cos(scene_time_seconds * 1.1));
+    const float z = static_cast<float>(10.8 + 2.8 * std::cos(scene_time_seconds * 0.55));
+    return Float3{x, y, z};
 }
 
 inline void evaluate_scripted_pose(
@@ -154,6 +175,12 @@ inline void evaluate_scripted_pose(
             out_position = Float3{0.0f, 1.50f, static_cast<float>(1.0 + 18.0 * u)};
             out_yaw = 0.0f;
             out_pitch = 0.0f;
+            return;
+        }
+        case DemoScenario::dynamic_light: {
+            out_position = Float3{0.0f, 1.65f, 2.2f};
+            out_yaw = 0.0f;
+            out_pitch = -0.06f;
             return;
         }
         case DemoScenario::manual:
@@ -272,6 +299,7 @@ public:
         sample_pose(current_pos, current_yaw, current_pitch);
         const CameraBasis current_camera = make_camera_basis(current_pos, current_yaw, current_pitch, vertical_fov_radians);
         const Float3 current_ball = evaluate_ball_center(scene_time_seconds_, scenario_);
+        const Float3 current_light0 = evaluate_light0_position(scene_time_seconds_, scenario_);
 
         const float jump_dist_sq = has_previous_
             ? ((current_pos.x - previous_pos_.x) * (current_pos.x - previous_pos_.x)
@@ -285,6 +313,7 @@ public:
 
         const CameraBasis previous_camera = discontinuity ? current_camera : previous_camera_;
         const Float3 previous_ball = discontinuity ? current_ball : previous_ball_;
+        const Float3 previous_light0 = discontinuity ? current_light0 : previous_light0_;
 
         MotionTelemetry4D motion{};
         if (!discontinuity) {
@@ -333,6 +362,7 @@ public:
 
         previous_camera_ = current_camera;
         previous_ball_ = current_ball;
+        previous_light0_ = current_light0;
         previous_pos_ = current_pos;
         previous_yaw_ = current_yaw;
         previous_pitch_ = current_pitch;
@@ -346,6 +376,8 @@ public:
             previous_camera,
             current_ball,
             previous_ball,
+            current_light0,
+            previous_light0,
             motion,
             discontinuity,
         };
@@ -371,6 +403,7 @@ private:
     double last_dt_seconds_ = 1.0 / 120.0;
     CameraBasis previous_camera_{};
     Float3 previous_ball_{};
+    Float3 previous_light0_{};
     Float3 previous_pos_{0.0f, 1.50f, 1.8f};
     float previous_yaw_ = 0.0f;
     float previous_pitch_ = 0.0f;

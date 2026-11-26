@@ -38,6 +38,7 @@ struct TileUarchMetrics {
     std::uint32_t starved_trailing_tiles = 0;
     std::uint32_t evicted_deferred_tiles = 0;
     std::uint32_t leading_edge_admitted = 0;
+    std::uint32_t light_invalidated_tiles = 0;
     std::uint32_t dirty_pixel_count = 0;
     std::uint32_t shaded_pixel_count = 0;
     std::uint32_t mean_cache_age_x100 = 0;
@@ -64,6 +65,8 @@ struct RenderFrameConfig {
     bool leading_edge_enabled = true;
     bool cache_reuse_enabled = true;
     bool tile_grid_enabled = true;
+    bool pbr_enabled = true;
+    bool light_inval_enabled = true;
     bool overlay_enabled = true;
     bool vsync_enabled = false;
     const HudOverlayState* hud = nullptr;
@@ -94,12 +97,12 @@ public:
 private:
     static constexpr UINT swap_chain_buffer_count = 2;
     static constexpr UINT cache_slot_count = 2;
-    static constexpr UINT compute_descriptors_per_slot = 11;
+    static constexpr UINT compute_descriptors_per_slot = 13;
     static constexpr UINT present_descriptors_per_slot = 2;
     static constexpr UINT max_tile_capacity = 262144;
     static constexpr UINT indirect_u32_count = 32;
     static constexpr UINT timestamps_per_frame = 5;
-    static constexpr std::size_t tile_constant_stride = 256;
+    static constexpr std::size_t tile_constant_stride = 512;
     static constexpr std::size_t present_constant_stride = 256;
     static constexpr std::size_t hud_constant_stride = 2560;
     static constexpr DWORD gpu_wait_timeout_ms = 5000;
@@ -129,6 +132,7 @@ private:
     void create_pipelines();
     void create_constant_buffers();
     void create_tile_uarch_buffers();
+    void create_pbr_textures();
     void create_timestamp_resources();
     void create_swap_chain_targets();
     void create_cache_targets();
@@ -167,6 +171,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> tile_dispatch_args_buffer_;
     Microsoft::WRL::ComPtr<ID3D12Resource> tile_indirect_args_init_upload_;
     Microsoft::WRL::ComPtr<ID3D12Resource> tile_stats_readback_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> pbr_albedo_array_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> pbr_normal_rough_array_;
     const std::uint32_t* mapped_tile_stats_ = nullptr;
     D3D12_RESOURCE_STATES indirect_args_state_ = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES dispatch_args_state_ = D3D12_RESOURCE_STATE_COMMON;

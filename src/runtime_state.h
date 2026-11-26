@@ -42,6 +42,8 @@ enum class ControlCommand : WPARAM {
     calibrate_load = 22,
     resize_window = 23,
     set_tile_grid = 24,
+    set_pbr_enabled = 25,
+    set_light_inval = 26,
 };
 
 enum class LoadKind : std::int32_t {
@@ -57,7 +59,8 @@ enum class DemoScenario : std::int32_t {
     tilt_up = 4,
     tilt_down = 5,
     forward_foe = 6,
-    manual = 7,
+    dynamic_light = 7,
+    manual = 8,
 };
 
 enum class DiagnosticView : std::int32_t {
@@ -133,6 +136,7 @@ inline constexpr const char* scenario_name(DemoScenario scenario) {
         case DemoScenario::tilt_up: return "tilt_up";
         case DemoScenario::tilt_down: return "tilt_down";
         case DemoScenario::forward_foe: return "forward_foe";
+        case DemoScenario::dynamic_light: return "dynamic_light";
         case DemoScenario::manual: return "manual";
         default: return "slow_object";
     }
@@ -224,6 +228,8 @@ struct RuntimeState {
     std::int32_t leading_edge_enabled;
     std::int32_t cache_reuse_enabled;
     std::int32_t tile_grid_enabled;
+    std::int32_t pbr_enabled;
+    std::int32_t light_inval_enabled;
     std::int32_t stress_level;
     std::int32_t load_pct;
     std::int32_t load_kind;
@@ -264,6 +270,7 @@ struct RuntimeState {
     std::uint32_t last_starved_trailing_tiles;
     std::uint32_t last_evicted_deferred_tiles;
     std::uint32_t last_leading_edge_admitted;
+    std::uint32_t last_light_invalidated_tiles;
     std::uint32_t last_dirty_pixel_count;
     std::uint32_t last_shaded_pixel_count;
     std::uint32_t last_mean_cache_age_x100;

@@ -1,6 +1,7 @@
 #include "renderer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -31,6 +32,10 @@ struct TileUarchConstantsData {
     std::uint32_t tile_grid_params[4];
     std::uint32_t viewport_and_budget[4];
     std::uint32_t policy_flags[4];
+    float light0_pos_radius[4];
+    float prev_light0_pos_inval[4];
+    float light1_pos_radius[4];
+    float prev_light1_pos_pbr[4];
 };
 
 struct PresentConstantsData {
@@ -49,7 +54,7 @@ struct HudConstantsData {
     float hud_graph_samples[hud_graph_sample_count][4];
 };
 
-static_assert(sizeof(TileUarchConstantsData) <= 256);
+static_assert(sizeof(TileUarchConstantsData) <= 512);
 static_assert(sizeof(PresentConstantsData) <= 256);
 static_assert(sizeof(HudConstantsData) <= 2560);
 
@@ -246,6 +251,7 @@ Renderer::Renderer(HWND window)
     create_pipelines();
     create_constant_buffers();
     create_tile_uarch_buffers();
+    create_pbr_textures();
     create_timestamp_resources();
     create_swap_chain_targets();
     create_cache_targets();
@@ -279,14 +285,14 @@ void Renderer::create_pipelines() {
 
     D3D12_DESCRIPTOR_RANGE srv_range{};
     srv_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srv_range.NumDescriptors = 4;
+    srv_range.NumDescriptors = 6;
     srv_range.BaseShaderRegister = 0;
 
     D3D12_DESCRIPTOR_RANGE uav_range{};
     uav_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
     uav_range.NumDescriptors = 7;
     uav_range.BaseShaderRegister = 0;
-    uav_range.OffsetInDescriptorsFromTableStart = 4;
+    uav_range.OffsetInDescriptorsFromTableStart = 6;
 
     D3D12_DESCRIPTOR_RANGE compute_ranges[2] = {srv_range, uav_range};
 
@@ -307,11 +313,23 @@ void Renderer::create_pipelines() {
     linear_sampler.ShaderRegister = 0;
     linear_sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
+    D3D12_STATIC_SAMPLER_DESC aniso_sampler{};
+    aniso_sampler.Filter = D3D12_FILTER_ANISOTROPIC;
+    aniso_sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    aniso_sampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    aniso_sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    aniso_sampler.MaxAnisotropy = 8;
+    aniso_sampler.MaxLOD = D3D12_FLOAT32_MAX;
+    aniso_sampler.ShaderRegister = 1;
+    aniso_sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    D3D12_STATIC_SAMPLER_DESC compute_samplers[2] = {linear_sampler, aniso_sampler};
+
     D3D12_ROOT_SIGNATURE_DESC compute_rs_desc{};
     compute_rs_desc.NumParameters = 2;
     compute_rs_desc.pParameters = compute_params;
-    compute_rs_desc.NumStaticSamplers = 1;
-    compute_rs_desc.pStaticSamplers = &linear_sampler;
+    compute_rs_desc.NumStaticSamplers = 2;
+    compute_rs_desc.pStaticSamplers = compute_samplers;
 
     ComPtr<ID3DBlob> serialized;
     ComPtr<ID3DBlob> errors;
@@ -451,6 +469,324 @@ void Renderer::create_tile_uarch_buffers() {
     check(tile_stats_readback_->Map(0, nullptr, reinterpret_cast<void**>(const_cast<std::uint32_t**>(&mapped_tile_stats_))), "Map tile stats readback");
 }
 
+void Renderer::create_pbr_textures() {
+    constexpr UINT base_size = 512u;
+    constexpr UINT mip_levels = 10u;
+    constexpr UINT slice_count = 4u;
+    constexpr UINT total_subresources = slice_count * mip_levels;
+
+    auto hash2d = [](int x, int y, int seed) -> float {
+        std::uint32_t h = static_cast<std::uint32_t>(x * 374761393 + y * 668265263 + seed * 2147483647);
+        h = (h ^ (h >> 13u)) * 1274126177u;
+        return static_cast<float>((h ^ (h >> 16u)) & 0xFFFFu) / 65535.0f;
+    };
+
+    auto smooth_noise = [&](float x, float y, int period, int seed) -> float {
+        const int x0 = static_cast<int>(std::floor(x));
+        const int y0 = static_cast<int>(std::floor(y));
+        const float fx = x - static_cast<float>(x0);
+        const float fy = y - static_cast<float>(y0);
+        const float u = fx * fx * (3.0f - 2.0f * fx);
+        const float v = fy * fy * (3.0f - 2.0f * fy);
+        auto wrap = [&](int c) { return ((c % period) + period) % period; };
+        const int wx0 = wrap(x0);
+        const int wx1 = wrap(x0 + 1);
+        const int wy0 = wrap(y0);
+        const int wy1 = wrap(y0 + 1);
+        const float a = hash2d(wx0, wy0, seed);
+        const float b = hash2d(wx1, wy0, seed);
+        const float c = hash2d(wx0, wy1, seed);
+        const float d = hash2d(wx1, wy1, seed);
+        return (a * (1.0f - u) + b * u) * (1.0f - v) + (c * (1.0f - u) + d * u) * v;
+    };
+
+    auto to_u8 = [](float v) -> std::uint8_t {
+        return static_cast<std::uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+    };
+
+    std::vector<std::vector<std::uint8_t>> albedo_mips(total_subresources);
+    std::vector<std::vector<std::uint8_t>> nr_mips(total_subresources);
+    std::vector<float> height_buf(static_cast<std::size_t>(base_size) * base_size);
+
+    for (UINT slice = 0; slice < slice_count; ++slice) {
+        const UINT sub0 = slice * mip_levels;
+        auto& alb = albedo_mips[sub0];
+        auto& nr = nr_mips[sub0];
+        alb.resize(static_cast<std::size_t>(base_size) * base_size * 4u);
+        nr.resize(static_cast<std::size_t>(base_size) * base_size * 4u);
+
+        for (UINT y = 0; y < base_size; ++y) {
+            for (UINT x = 0; x < base_size; ++x) {
+                const float u = static_cast<float>(x) / static_cast<float>(base_size);
+                const float v = static_cast<float>(y) / static_cast<float>(base_size);
+                const float n1 = smooth_noise(u * 8.0f, v * 8.0f, 8, static_cast<int>(slice * 17 + 1));
+                const float n2 = smooth_noise(u * 32.0f, v * 32.0f, 32, static_cast<int>(slice * 17 + 5));
+                const float n3 = smooth_noise(u * 128.0f, v * 128.0f, 128, static_cast<int>(slice * 17 + 9));
+                const float fbm = n1 * 0.55f + n2 * 0.30f + n3 * 0.15f;
+
+                float r = 0.5f;
+                float g = 0.5f;
+                float b = 0.5f;
+                float rough = 0.5f;
+                float metal = 0.0f;
+                float h = fbm;
+
+                if (slice == 0u) {
+                    const int tx = static_cast<int>(u * 4.0f);
+                    const int ty = static_cast<int>(v * 4.0f);
+                    const float lx = std::fmod(u * 4.0f, 1.0f);
+                    const float ly = std::fmod(v * 4.0f, 1.0f);
+                    const bool grout = (lx < 0.035f || lx > 0.965f || ly < 0.035f || ly > 0.965f);
+                    const bool dark_tile = ((tx + ty) & 1) == 0;
+                    const float puddle = smooth_noise(u * 3.0f, v * 3.0f, 3, 77);
+                    const bool wet = (!grout) && (puddle > 0.58f);
+                    const float base_l = grout ? 0.14f : (dark_tile ? 0.24f : 0.46f);
+                    r = base_l * (0.86f + 0.24f * fbm);
+                    g = base_l * (0.94f + 0.22f * fbm);
+                    b = base_l * (1.02f + 0.20f * fbm);
+                    if (wet) {
+                        r *= 0.72f;
+                        g *= 0.76f;
+                        b *= 0.84f;
+                    }
+                    rough = grout ? 0.90f : (wet ? 0.10f : (0.48f + 0.28f * n2));
+                    metal = wet ? 0.12f : 0.02f;
+                    h = grout ? 0.12f : (0.55f + 0.25f * fbm + (wet ? 0.08f : 0.0f));
+                } else if (slice == 1u) {
+                    const int row = static_cast<int>(v * 8.0f);
+                    const float shifted_u = std::fmod(u * 4.0f + ((row & 1) ? 0.5f : 0.0f), 1.0f);
+                    const float ly = std::fmod(v * 8.0f, 1.0f);
+                    const bool mortar = (shifted_u < 0.055f || shifted_u > 0.945f || ly < 0.09f || ly > 0.91f);
+                    const bool trim = (v > 0.88f || v < 0.06f);
+                    const float brick_var = hash2d(static_cast<int>(u * 4.0f + ((row & 1) ? 0.5f : 0.0f)), row, 31);
+                    if (trim) {
+                        const float brush = smooth_noise(u * 64.0f, v * 8.0f, 64, 41);
+                        r = 0.56f + 0.14f * brush;
+                        g = 0.62f + 0.14f * brush;
+                        b = 0.68f + 0.14f * brush;
+                        rough = 0.22f + 0.12f * brush;
+                        metal = 0.88f;
+                        h = 0.85f + 0.05f * brush;
+                    } else if (mortar) {
+                        r = 0.26f + 0.08f * n2;
+                        g = 0.28f + 0.08f * n2;
+                        b = 0.30f + 0.08f * n2;
+                        rough = 0.92f;
+                        metal = 0.0f;
+                        h = 0.18f + 0.06f * n3;
+                    } else {
+                        r = (0.44f + 0.14f * brick_var) * (0.85f + 0.28f * fbm);
+                        g = (0.31f + 0.09f * brick_var) * (0.85f + 0.28f * fbm);
+                        b = (0.28f + 0.08f * brick_var) * (0.85f + 0.28f * fbm);
+                        rough = 0.68f + 0.22f * n2;
+                        metal = 0.0f;
+                        h = 0.65f + 0.22f * fbm;
+                    }
+                } else if (slice == 2u) {
+                    const float stripe_phase = std::fmod((u + v) * 4.0f, 1.0f);
+                    const bool yellow_band = stripe_phase < 0.48f;
+                    const float brush = smooth_noise(u * 8.0f, v * 96.0f, 96, 53);
+                    const bool seam = (std::fmod(v * 4.0f, 1.0f) < 0.04f);
+                    const float rx = std::fmod(u * 4.0f, 1.0f) - 0.5f;
+                    const float ry = std::fmod(v * 4.0f, 1.0f) - 0.12f;
+                    const bool rivet = (rx * rx + ry * ry) < 0.0025f;
+                    if (seam) {
+                        r = 0.10f; g = 0.12f; b = 0.14f;
+                        rough = 0.75f; metal = 0.40f; h = 0.15f;
+                    } else if (rivet) {
+                        r = 0.78f; g = 0.80f; b = 0.84f;
+                        rough = 0.16f; metal = 0.95f; h = 0.98f;
+                    } else if (yellow_band) {
+                        r = 0.90f * (0.88f + 0.18f * brush);
+                        g = 0.48f * (0.88f + 0.18f * brush);
+                        b = 0.10f * (0.88f + 0.18f * brush);
+                        rough = 0.26f + 0.18f * n2;
+                        metal = 0.25f;
+                        h = 0.62f + 0.10f * brush;
+                    } else {
+                        r = 0.18f + 0.10f * brush;
+                        g = 0.22f + 0.10f * brush;
+                        b = 0.27f + 0.10f * brush;
+                        rough = 0.20f + 0.15f * brush;
+                        metal = 0.90f;
+                        h = 0.58f + 0.12f * brush;
+                    }
+                } else {
+                    const int cx = static_cast<int>(u * 8.0f);
+                    const int cy = static_cast<int>(v * 8.0f);
+                    const float lx = std::fmod(u * 8.0f, 1.0f);
+                    const float ly = std::fmod(v * 8.0f, 1.0f);
+                    const bool grid = (lx < 0.06f || ly < 0.06f);
+                    const bool alt = ((cx + cy) & 1) == 0;
+                    const float weave = 0.5f + 0.5f * std::sin(u * 125.66f) * std::sin(v * 125.66f);
+                    if (grid) {
+                        r = 0.86f; g = 0.92f; b = 0.96f;
+                        rough = 0.14f; metal = 0.82f; h = 0.88f;
+                    } else if (alt) {
+                        r = 0.12f + 0.08f * weave;
+                        g = 0.52f + 0.14f * weave;
+                        b = 0.68f + 0.14f * weave;
+                        rough = 0.18f + 0.12f * weave;
+                        metal = 0.35f;
+                        h = 0.50f + 0.18f * weave;
+                    } else {
+                        r = 0.20f + 0.10f * weave;
+                        g = 0.25f + 0.10f * weave;
+                        b = 0.32f + 0.10f * weave;
+                        rough = 0.32f + 0.16f * weave;
+                        metal = 0.65f;
+                        h = 0.45f + 0.18f * weave;
+                    }
+                }
+
+                const std::size_t idx = (static_cast<std::size_t>(y) * base_size + x) * 4u;
+                alb[idx + 0u] = to_u8(r);
+                alb[idx + 1u] = to_u8(g);
+                alb[idx + 2u] = to_u8(b);
+                alb[idx + 3u] = 255u;
+                nr[idx + 2u] = to_u8(rough);
+                nr[idx + 3u] = to_u8(metal);
+                height_buf[static_cast<std::size_t>(y) * base_size + x] = h;
+            }
+        }
+
+        for (UINT y = 0; y < base_size; ++y) {
+            const UINT ym = (y + base_size - 1u) % base_size;
+            const UINT yp = (y + 1u) % base_size;
+            for (UINT x = 0; x < base_size; ++x) {
+                const UINT xm = (x + base_size - 1u) % base_size;
+                const UINT xp = (x + 1u) % base_size;
+                const float dx = (height_buf[static_cast<std::size_t>(y) * base_size + xp] - height_buf[static_cast<std::size_t>(y) * base_size + xm]) * 2.8f;
+                const float dy = (height_buf[static_cast<std::size_t>(yp) * base_size + x] - height_buf[static_cast<std::size_t>(ym) * base_size + x]) * 2.8f;
+                const float inv_len = 1.0f / std::sqrt(dx * dx + dy * dy + 1.0f);
+                const std::size_t idx = (static_cast<std::size_t>(y) * base_size + x) * 4u;
+                nr[idx + 0u] = to_u8((-dx * inv_len) * 0.5f + 0.5f);
+                nr[idx + 1u] = to_u8((-dy * inv_len) * 0.5f + 0.5f);
+            }
+        }
+
+        for (UINT mip = 1u; mip < mip_levels; ++mip) {
+            const UINT prev_w = std::max(1u, base_size >> (mip - 1u));
+            const UINT cur_w = std::max(1u, base_size >> mip);
+            const auto& prev_alb = albedo_mips[sub0 + mip - 1u];
+            const auto& prev_nr = nr_mips[sub0 + mip - 1u];
+            auto& cur_alb = albedo_mips[sub0 + mip];
+            auto& cur_nr = nr_mips[sub0 + mip];
+            cur_alb.resize(static_cast<std::size_t>(cur_w) * cur_w * 4u);
+            cur_nr.resize(static_cast<std::size_t>(cur_w) * cur_w * 4u);
+            for (UINT y = 0; y < cur_w; ++y) {
+                for (UINT x = 0; x < cur_w; ++x) {
+                    const UINT sx0 = x * 2u;
+                    const UINT sy0 = y * 2u;
+                    const UINT sx1 = std::min(sx0 + 1u, prev_w - 1u);
+                    const UINT sy1 = std::min(sy0 + 1u, prev_w - 1u);
+                    const std::size_t i00 = (static_cast<std::size_t>(sy0) * prev_w + sx0) * 4u;
+                    const std::size_t i10 = (static_cast<std::size_t>(sy0) * prev_w + sx1) * 4u;
+                    const std::size_t i01 = (static_cast<std::size_t>(sy1) * prev_w + sx0) * 4u;
+                    const std::size_t i11 = (static_cast<std::size_t>(sy1) * prev_w + sx1) * 4u;
+                    const std::size_t dst = (static_cast<std::size_t>(y) * cur_w + x) * 4u;
+                    for (UINT c = 0; c < 4u; ++c) {
+                        cur_alb[dst + c] = static_cast<std::uint8_t>((prev_alb[i00 + c] + prev_alb[i10 + c] + prev_alb[i01 + c] + prev_alb[i11 + c] + 2u) >> 2u);
+                        cur_nr[dst + c] = static_cast<std::uint8_t>((prev_nr[i00 + c] + prev_nr[i10 + c] + prev_nr[i01 + c] + prev_nr[i11 + c] + 2u) >> 2u);
+                    }
+                }
+            }
+        }
+    }
+
+    D3D12_RESOURCE_DESC tex_desc{};
+    tex_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    tex_desc.Width = base_size;
+    tex_desc.Height = base_size;
+    tex_desc.DepthOrArraySize = slice_count;
+    tex_desc.MipLevels = mip_levels;
+    tex_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    tex_desc.SampleDesc.Count = 1;
+    tex_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+
+    const D3D12_HEAP_PROPERTIES default_props = default_heap_props();
+    const D3D12_HEAP_PROPERTIES upload_props = upload_heap_props();
+    check(
+        device_->CreateCommittedResource(&default_props, D3D12_HEAP_FLAG_NONE, &tex_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&pbr_albedo_array_)),
+        "Create PBR albedo texture array");
+    check(
+        device_->CreateCommittedResource(&default_props, D3D12_HEAP_FLAG_NONE, &tex_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&pbr_normal_rough_array_)),
+        "Create PBR normal/roughness texture array");
+
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> layouts(total_subresources);
+    std::vector<UINT> num_rows(total_subresources);
+    std::vector<UINT64> row_sizes(total_subresources);
+    UINT64 single_tex_bytes = 0;
+    device_->GetCopyableFootprints(&tex_desc, 0, total_subresources, 0, layouts.data(), num_rows.data(), row_sizes.data(), &single_tex_bytes);
+    const UINT64 second_offset = (single_tex_bytes + 511ULL) & ~511ULL;
+    const UINT64 total_upload_bytes = second_offset + single_tex_bytes;
+
+    ComPtr<ID3D12Resource> staging;
+    const D3D12_RESOURCE_DESC staging_desc = buffer_desc(total_upload_bytes);
+    check(
+        device_->CreateCommittedResource(&upload_props, D3D12_HEAP_FLAG_NONE, &staging_desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&staging)),
+        "Create PBR upload staging buffer");
+
+    std::uint8_t* mapped = nullptr;
+    check(staging->Map(0, nullptr, reinterpret_cast<void**>(&mapped)), "Map PBR staging buffer");
+    for (UINT sub = 0; sub < total_subresources; ++sub) {
+        const auto& fp = layouts[sub];
+        const UINT mip_w = fp.Footprint.Width;
+        const UINT row_bytes = mip_w * 4u;
+        const auto& src_alb = albedo_mips[sub];
+        const auto& src_nr = nr_mips[sub];
+        for (UINT row = 0; row < num_rows[sub]; ++row) {
+            std::memcpy(mapped + fp.Offset + static_cast<UINT64>(row) * fp.Footprint.RowPitch, src_alb.data() + static_cast<std::size_t>(row) * row_bytes, row_bytes);
+            std::memcpy(mapped + second_offset + fp.Offset + static_cast<UINT64>(row) * fp.Footprint.RowPitch, src_nr.data() + static_cast<std::size_t>(row) * row_bytes, row_bytes);
+        }
+    }
+    staging->Unmap(0, nullptr);
+
+    check(command_allocators_[0]->Reset(), "Reset allocator for PBR upload");
+    check(command_list_->Reset(command_allocators_[0].Get(), nullptr), "Reset cmdlist for PBR upload");
+
+    for (UINT sub = 0; sub < total_subresources; ++sub) {
+        D3D12_TEXTURE_COPY_LOCATION dst_alb{};
+        dst_alb.pResource = pbr_albedo_array_.Get();
+        dst_alb.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst_alb.SubresourceIndex = sub;
+        D3D12_TEXTURE_COPY_LOCATION src_alb{};
+        src_alb.pResource = staging.Get();
+        src_alb.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src_alb.PlacedFootprint = layouts[sub];
+        command_list_->CopyTextureRegion(&dst_alb, 0, 0, 0, &src_alb, nullptr);
+
+        D3D12_TEXTURE_COPY_LOCATION dst_nr{};
+        dst_nr.pResource = pbr_normal_rough_array_.Get();
+        dst_nr.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst_nr.SubresourceIndex = sub;
+        D3D12_TEXTURE_COPY_LOCATION src_nr{};
+        src_nr.pResource = staging.Get();
+        src_nr.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src_nr.PlacedFootprint = layouts[sub];
+        src_nr.PlacedFootprint.Offset += second_offset;
+        command_list_->CopyTextureRegion(&dst_nr, 0, 0, 0, &src_nr, nullptr);
+    }
+
+    D3D12_RESOURCE_BARRIER barriers[2]{};
+    barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[0].Transition.pResource = pbr_albedo_array_.Get();
+    barriers[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    barriers[0].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    barriers[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[1].Transition.pResource = pbr_normal_rough_array_.Get();
+    barriers[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    barriers[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    command_list_->ResourceBarrier(2, barriers);
+
+    check(command_list_->Close(), "Close PBR upload cmdlist");
+    ID3D12CommandList* lists[] = {command_list_.Get()};
+    command_queue_->ExecuteCommandLists(1, lists);
+    flush();
+}
+
 void Renderer::create_timestamp_resources() {
     if (FAILED(command_queue_->GetTimestampFrequency(&timestamp_frequency_)) || timestamp_frequency_ == 0) {
         timestamp_frequency_ = 0;
@@ -549,6 +885,16 @@ void Renderer::create_cache_targets() {
         device_->CreateUnorderedAccessView(res, nullptr, &uav, handle);
     };
 
+    auto create_tex_array_srv = [&](ID3D12Resource* res, DXGI_FORMAT fmt, UINT mips, UINT slices, D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = fmt;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2DArray.MipLevels = mips;
+        srv.Texture2DArray.ArraySize = slices;
+        device_->CreateShaderResourceView(res, &srv, handle);
+    };
+
     for (UINT write_slot = 0; write_slot < cache_slot_count; ++write_slot) {
         const UINT read_slot = 1u - write_slot;
         D3D12_CPU_DESCRIPTOR_HANDLE h = compute_heap_->GetCPUDescriptorHandleForHeapStart();
@@ -561,6 +907,10 @@ void Renderer::create_cache_targets() {
         create_tex_srv(cache_slots_[read_slot].vis_target.Get(), DXGI_FORMAT_R32_UINT, h);
         h.ptr += srv_descriptor_stride_;
         create_tex_srv(cache_slots_[read_slot].tile_dir_target.Get(), DXGI_FORMAT_R32G32_UINT, h);
+        h.ptr += srv_descriptor_stride_;
+        create_tex_array_srv(pbr_albedo_array_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, 10u, 4u, h);
+        h.ptr += srv_descriptor_stride_;
+        create_tex_array_srv(pbr_normal_rough_array_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, 10u, 4u, h);
         h.ptr += srv_descriptor_stride_;
 
         create_tex_uav(cache_slots_[write_slot].color_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
@@ -732,6 +1082,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
             result.tile_metrics.dirty_pixel_count = st[9];
             result.tile_metrics.shaded_pixel_count = st[10];
             result.tile_metrics.leading_edge_admitted = st[11];
+            result.tile_metrics.light_invalidated_tiles = st[14];
             if (st[4] > 0u) {
                 result.tile_metrics.mean_cache_age_x100 = static_cast<std::uint32_t>(
                     (static_cast<std::uint64_t>(st[12]) * 100ULL) / static_cast<std::uint64_t>(st[4]));
@@ -822,6 +1173,24 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     tile_cb.policy_flags[1] = config.coarse_blur_enabled ? 1u : 0u;
     tile_cb.policy_flags[2] = config.leading_edge_enabled ? 1u : 0u;
     tile_cb.policy_flags[3] = static_cast<std::uint32_t>(config.snapshot.frame_id & 0xFFFFFFFFULL);
+
+    tile_cb.light0_pos_radius[0] = config.snapshot.light0_position.x;
+    tile_cb.light0_pos_radius[1] = config.snapshot.light0_position.y;
+    tile_cb.light0_pos_radius[2] = config.snapshot.light0_position.z;
+    tile_cb.light0_pos_radius[3] = 5.0f;
+    tile_cb.prev_light0_pos_inval[0] = config.snapshot.previous_light0_position.x;
+    tile_cb.prev_light0_pos_inval[1] = config.snapshot.previous_light0_position.y;
+    tile_cb.prev_light0_pos_inval[2] = config.snapshot.previous_light0_position.z;
+    tile_cb.prev_light0_pos_inval[3] = config.light_inval_enabled ? 1.0f : 0.0f;
+
+    tile_cb.light1_pos_radius[0] = config.snapshot.ball_center.x;
+    tile_cb.light1_pos_radius[1] = config.snapshot.ball_center.y;
+    tile_cb.light1_pos_radius[2] = config.snapshot.ball_center.z;
+    tile_cb.light1_pos_radius[3] = 2.8f;
+    tile_cb.prev_light1_pos_pbr[0] = config.snapshot.previous_ball_center.x;
+    tile_cb.prev_light1_pos_pbr[1] = config.snapshot.previous_ball_center.y;
+    tile_cb.prev_light1_pos_pbr[2] = config.snapshot.previous_ball_center.z;
+    tile_cb.prev_light1_pos_pbr[3] = config.pbr_enabled ? 1.0f : 0.0f;
 
     std::memcpy(mapped_tile_constants_ + static_cast<std::size_t>(buffer_index) * tile_constant_stride, &tile_cb, sizeof(tile_cb));
 

@@ -87,6 +87,8 @@ public:
         bool leading_edge_enabled,
         bool cache_reuse_enabled,
         bool tile_grid_enabled,
+        bool pbr_enabled,
+        bool light_inval_enabled,
         std::int32_t stress_level,
         std::int32_t load_pct,
         continuous_render_lab::LoadKind load_kind,
@@ -113,6 +115,8 @@ public:
         std::atomic_ref<std::int32_t>(state_->leading_edge_enabled).store(leading_edge_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->cache_reuse_enabled).store(cache_reuse_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->tile_grid_enabled).store(tile_grid_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->pbr_enabled).store(pbr_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->light_inval_enabled).store(light_inval_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->stress_level).store(stress_level, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->load_pct).store(load_pct, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->load_kind).store(static_cast<std::int32_t>(load_kind), std::memory_order_release);
@@ -148,6 +152,10 @@ public:
         std::atomic_ref<std::int32_t>(state_->motion_speed_milli).store(static_cast<std::int32_t>(motion.motion_speed * 1000.0f), std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->decel_boost_milli).store(static_cast<std::int32_t>(motion.decel_boost * 1000.0f), std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->pending_step_frames).store(pending_steps, std::memory_order_release);
+    }
+
+    void record_light_invalidated(std::uint32_t count) {
+        std::atomic_ref<std::uint32_t>(state_->last_light_invalidated_tiles).store(count, std::memory_order_release);
     }
 
     void record_capture(std::uint32_t tag, std::int64_t frame_id) {
@@ -315,6 +323,8 @@ struct AppContext {
     bool leading_edge_enabled = true;
     bool cache_reuse_enabled = true;
     bool tile_grid_enabled = true;
+    bool pbr_enabled = true;
+    bool light_inval_enabled = true;
     bool overlay_enabled = true;
     bool vsync_enabled = false;
     bool paused = false;
@@ -458,7 +468,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 if (app->renderer) app->renderer->invalidate_cache();
                 return 0;
             }
-            if (wparam >= '1' && wparam <= '7') {
+            if (wparam >= '1' && wparam <= '8') {
                 app->simulation.set_scenario(static_cast<continuous_render_lab::DemoScenario>(wparam - '1'));
                 if (app->renderer) app->renderer->invalidate_cache();
                 return 0;
@@ -470,6 +480,15 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             }
             if (wparam == 'G') {
                 app->tile_grid_enabled = !app->tile_grid_enabled;
+                return 0;
+            }
+            if (wparam == 'J') {
+                app->pbr_enabled = !app->pbr_enabled;
+                if (app->renderer) app->renderer->invalidate_cache();
+                return 0;
+            }
+            if (wparam == 'I') {
+                app->light_inval_enabled = !app->light_inval_enabled;
                 return 0;
             }
             if (wparam == 'S') {
@@ -563,7 +582,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     if (app->renderer) app->renderer->invalidate_cache();
                     break;
                 case continuous_render_lab::ControlCommand::set_scenario:
-                    app->simulation.set_scenario(static_cast<continuous_render_lab::DemoScenario>(std::clamp(val, 0, 7)));
+                    app->simulation.set_scenario(static_cast<continuous_render_lab::DemoScenario>(std::clamp(val, 0, 8)));
                     if (app->renderer) app->renderer->invalidate_cache();
                     break;
                 case continuous_render_lab::ControlCommand::set_diagnostic_view:
@@ -588,6 +607,13 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     break;
                 case continuous_render_lab::ControlCommand::set_tile_grid:
                     app->tile_grid_enabled = (val != 0);
+                    break;
+                case continuous_render_lab::ControlCommand::set_pbr_enabled:
+                    app->pbr_enabled = (val != 0);
+                    if (app->renderer) app->renderer->invalidate_cache();
+                    break;
+                case continuous_render_lab::ControlCommand::set_light_inval:
+                    app->light_inval_enabled = (val != 0);
                     break;
                 case continuous_render_lab::ControlCommand::set_stress_level:
                     app->load_pct = 0;
@@ -804,6 +830,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             cfg.leading_edge_enabled = app.leading_edge_enabled;
             cfg.cache_reuse_enabled = app.calibrator.active ? false : app.cache_reuse_enabled;
             cfg.tile_grid_enabled = app.tile_grid_enabled;
+            cfg.pbr_enabled = app.pbr_enabled;
+            cfg.light_inval_enabled = app.light_inval_enabled;
             cfg.overlay_enabled = app.overlay_enabled;
             cfg.vsync_enabled = app.vsync_enabled;
             cfg.hud = &hud;
@@ -885,18 +913,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 std::snprintf(
                     line2,
                     sizeof(line2),
-                    "GPU F:%.2f Q:%.2f E:%.2f P:%.2fMS  LOAD:%d%%[%s] %s",
+                    "GPU F:%.2f Q:%.2f E:%.2f P:%.2fMS  PBR:%s LINV:%s LD:%d%%",
                     exec.feeder_gpu_us >= 0 ? exec.feeder_gpu_us * 0.001 : 0.0,
                     exec.queue_gpu_us >= 0 ? exec.queue_gpu_us * 0.001 : 0.0,
                     exec.execute_gpu_us >= 0 ? exec.execute_gpu_us * 0.001 : 0.0,
                     exec.present_gpu_us >= 0 ? exec.present_gpu_us * 0.001 : 0.0,
-                    app.load_pct,
-                    continuous_render_lab::load_kind_name(app.load_kind),
-                    app.cache_reuse_enabled ? (app.leading_edge_enabled ? "4D" : "DIFF") : "FULL");
+                    app.pbr_enabled ? "ON" : "OFF",
+                    app.light_inval_enabled ? "ON" : "OFF",
+                    app.load_pct);
                 std::snprintf(
                     line3,
                     sizeof(line3),
-                    "[SPC]4D [G]GRID [U]FULL [F1-F5]LOAD [K]ALU/RAY [S]SHAPE");
+                    "[SPC]4D [8]DYNLT [G]CLEAN [I]LINV [J]PBR [U]FULL [F1-F5]");
                 write_hud_line(hud.lines[0], line0);
                 write_hud_line(hud.lines[1], line1);
                 write_hud_line(hud.lines[2], line2);
@@ -920,6 +948,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 app.leading_edge_enabled,
                 app.cache_reuse_enabled,
                 app.tile_grid_enabled,
+                app.pbr_enabled,
+                app.light_inval_enabled,
                 app.stress_level,
                 app.load_pct,
                 app.load_kind,
@@ -969,6 +999,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             sample.tile_shape = static_cast<std::int32_t>(app.tile_shape);
             sample.diagnostic_view = static_cast<std::int32_t>(app.view);
             sample.missed_deadline = exec.missed_deadline ? 1 : 0;
+            publisher.record_light_invalidated(exec.tile_metrics.light_invalidated_tiles);
             publisher.record_frame(sample, smoothed_interval_us);
         }
     } catch (const std::exception& ex) {
