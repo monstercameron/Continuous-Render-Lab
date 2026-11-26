@@ -26,6 +26,8 @@ Texture2D<uint> prev_vis_texture : register(t2);
 Texture2D<uint2> prev_tile_dir_texture : register(t3);
 Texture2DArray<float4> pbr_albedo_array : register(t4);
 Texture2DArray<float4> pbr_normal_rough_array : register(t5);
+Texture2D<float4> prev_static_base_texture : register(t6);
+Texture2D<float4> prev_static_nrm_texture : register(t7);
 
 RWTexture2D<float4> out_color_uav : register(u0);
 RWTexture2D<float> out_depth_uav : register(u1);
@@ -34,6 +36,8 @@ RWTexture2D<uint2> out_tile_dir_uav : register(u3);
 RWStructuredBuffer<uint> tile_job_queue_uav : register(u4);
 RWStructuredBuffer<uint> tile_candidate_meta_uav : register(u5);
 RWByteAddressBuffer tile_indirect_args_uav : register(u6);
+RWTexture2D<float4> out_static_base_uav : register(u7);
+RWTexture2D<float4> out_static_nrm_uav : register(u8);
 
 SamplerState linear_clamp_sampler : register(s0);
 SamplerState aniso_wrap_sampler : register(s1);
@@ -378,62 +382,23 @@ float3 evaluate_cook_torrance(
     return (diffuse + specular) * radiance * ndotl;
 }
 
-float3 evaluate_pbr_shading(
+float3 evaluate_dynamic_pbr_from_surface(
     float3 world_position,
     float3 ray_origin,
     float distance_travelled,
     uint mat_id,
     float3 ball_center,
-    float linear_view_depth,
-    float shadow_jitter) {
-    if (mat_id == 7u) {
-        return float3(2.8, 2.0, 0.95);
-    }
-
-    float3 geom_normal = analytic_or_sdf_normal(world_position, mat_id, ball_center);
-    bool pbr_enabled = prev_light1_pos_pbr.w > 0.5;
+    float shadow_jitter,
+    float3 geom_normal,
+    float3 albedo,
+    float3 normal,
+    float roughness,
+    float metallic,
+    float ao,
+    float key_shadow) {
     float3 to_cam = ray_origin - world_position;
     float3 view_dir = to_cam * rsqrt(max(dot(to_cam, to_cam), 1e-6));
-
-    float3 albedo = fallback_surface_color(world_position, (float)mat_id, ball_center);
-    float3 normal = geom_normal;
-    float roughness = 0.55;
-    float metallic = 0.05;
-
-    if (pbr_enabled) {
-        float2 tex_uv;
-        float tex_slice;
-        float3 tangent;
-        float3 bitangent;
-        float uv_scale;
-        compute_surface_uv_tbn(world_position, geom_normal, mat_id, ball_center, tex_uv, tex_slice, tangent, bitangent, uv_scale);
-        float3 ortho_t = tangent - geom_normal * dot(tangent, geom_normal);
-        tangent = ortho_t * rsqrt(max(dot(ortho_t, ortho_t), 1e-6));
-        bitangent = cross(geom_normal, tangent);
-
-        float pixel_world_size = max(linear_view_depth * camera_position_tan_y.w * camera_forward_rcp_height.w * 2.0, 1e-4);
-        float incidence = max(abs(dot(geom_normal, view_dir)), 0.18);
-        float duv = pixel_world_size * uv_scale / incidence;
-        float2 ddx_uv = float2(duv, 0.0);
-        float2 ddy_uv = float2(0.0, duv);
-
-        float4 albedo_sample = pbr_albedo_array.SampleGrad(aniso_wrap_sampler, float3(tex_uv, tex_slice), ddx_uv, ddy_uv);
-        float4 nr_sample = pbr_normal_rough_array.SampleGrad(aniso_wrap_sampler, float3(tex_uv, tex_slice), ddx_uv, ddy_uv);
-
-        albedo = pow(saturate(albedo_sample.rgb), 2.2);
-        float2 n_xy = nr_sample.rg * 2.0 - 1.0;
-        float n_z = sqrt(saturate(1.0 - dot(n_xy, n_xy)));
-        normal = normalize(tangent * (n_xy.x * 0.85) + bitangent * (n_xy.y * 0.85) + geom_normal * n_z);
-        roughness = clamp(nr_sample.b, 0.10, 0.95);
-        metallic = saturate(nr_sample.a);
-    }
-
     float3 key_dir = float3(-0.45966, 0.77942, -0.41969);
-    float key_ndotl_geom = dot(geom_normal, key_dir);
-    float key_shadow = (key_ndotl_geom > 0.01)
-        ? trace_directional_soft_shadow(world_position + geom_normal * 0.04, key_dir, ball_center, shadow_jitter)
-        : 0.0;
-    float ao = compute_sdf_ao(world_position, geom_normal, ball_center);
     float3 color = evaluate_cook_torrance(normal, view_dir, key_dir, float3(1.15, 1.24, 1.38) * key_shadow, albedo, roughness, metallic);
 
     float ndotv = max(dot(normal, view_dir), 0.02);
@@ -492,6 +457,89 @@ float3 evaluate_pbr_shading(
     }
 
     return lerp(color, float3(0.032, 0.050, 0.072), saturate(distance_travelled * (1.0 / 54.0)));
+}
+
+float3 evaluate_pbr_shading_and_cache(
+    float3 world_position,
+    float3 ray_origin,
+    float distance_travelled,
+    uint mat_id,
+    float3 ball_center,
+    float linear_view_depth,
+    float shadow_jitter,
+    out float4 out_static_base,
+    out float4 out_static_nrm,
+    out uint out_key_tag) {
+    out_static_base = float4(0.0, 0.0, 0.0, 0.5);
+    out_static_nrm = float4(0.0, 1.0, 0.0, 0.0);
+    out_key_tag = 0u;
+    if (mat_id == 7u) {
+        return float3(2.8, 2.0, 0.95);
+    }
+
+    float3 geom_normal = analytic_or_sdf_normal(world_position, mat_id, ball_center);
+    bool pbr_enabled = prev_light1_pos_pbr.w > 0.5;
+    float3 to_cam = ray_origin - world_position;
+    float3 view_dir = to_cam * rsqrt(max(dot(to_cam, to_cam), 1e-6));
+
+    float3 albedo = fallback_surface_color(world_position, (float)mat_id, ball_center);
+    float3 normal = geom_normal;
+    float roughness = 0.55;
+    float metallic = 0.05;
+
+    if (pbr_enabled) {
+        float2 tex_uv;
+        float tex_slice;
+        float3 tangent;
+        float3 bitangent;
+        float uv_scale;
+        compute_surface_uv_tbn(world_position, geom_normal, mat_id, ball_center, tex_uv, tex_slice, tangent, bitangent, uv_scale);
+        float3 ortho_t = tangent - geom_normal * dot(tangent, geom_normal);
+        tangent = ortho_t * rsqrt(max(dot(ortho_t, ortho_t), 1e-6));
+        bitangent = cross(geom_normal, tangent);
+
+        float pixel_world_size = max(linear_view_depth * camera_position_tan_y.w * camera_forward_rcp_height.w * 2.0, 1e-4);
+        float incidence = max(abs(dot(geom_normal, view_dir)), 0.18);
+        float duv = pixel_world_size * uv_scale / incidence;
+        float2 ddx_uv = float2(duv, 0.0);
+        float2 ddy_uv = float2(0.0, duv);
+
+        float4 albedo_sample = pbr_albedo_array.SampleGrad(aniso_wrap_sampler, float3(tex_uv, tex_slice), ddx_uv, ddy_uv);
+        float4 nr_sample = pbr_normal_rough_array.SampleGrad(aniso_wrap_sampler, float3(tex_uv, tex_slice), ddx_uv, ddy_uv);
+
+        albedo = pow(saturate(albedo_sample.rgb), 2.2);
+        float2 n_xy = nr_sample.rg * 2.0 - 1.0;
+        float n_z = sqrt(saturate(1.0 - dot(n_xy, n_xy)));
+        normal = normalize(tangent * (n_xy.x * 0.85) + bitangent * (n_xy.y * 0.85) + geom_normal * n_z);
+        roughness = clamp(nr_sample.b, 0.10, 0.95);
+        metallic = saturate(nr_sample.a);
+    }
+
+    float3 key_dir = float3(-0.45966, 0.77942, -0.41969);
+    float key_ndotl_geom = dot(geom_normal, key_dir);
+    float key_shadow = (key_ndotl_geom > 0.01)
+        ? trace_directional_soft_shadow(world_position + geom_normal * 0.04, key_dir, ball_center, shadow_jitter)
+        : 0.0;
+    float ao = compute_sdf_ao(world_position, geom_normal, ball_center);
+
+    out_static_base = float4(albedo, roughness);
+    out_static_nrm = float4(normal * (0.25 + 0.75 * ao), metallic);
+    out_key_tag = 1u + min(254u, (uint)(saturate(key_shadow) * 254.0 + 0.5));
+
+    return evaluate_dynamic_pbr_from_surface(
+        world_position,
+        ray_origin,
+        distance_travelled,
+        mat_id,
+        ball_center,
+        shadow_jitter,
+        geom_normal,
+        albedo,
+        normal,
+        roughness,
+        metallic,
+        ao,
+        key_shadow);
 }
 
 float synthetic_stress_modulation(float3 world_position, float3 normal, float3 ball_center, float2 current_uv, uint load_iters, uint load_kind) {
@@ -587,8 +635,11 @@ bool project_to_previous_uv(float3 previous_world_position, out float2 out_uv, o
     return out_uv.x >= 0.0 && out_uv.x <= 1.0 && out_uv.y >= 0.0 && out_uv.y <= 1.0;
 }
 
-uint pack_vis(uint material_id, uint age, uint blur_debt) {
-    return (material_id & 255u) | ((min(age, 255u) & 255u) << 8u) | ((min(blur_debt, 255u) & 255u) << 16u);
+uint pack_vis(uint material_id, uint age, uint blur_debt, uint key_shadow_tag) {
+    return (material_id & 255u)
+        | ((min(age, 255u) & 255u) << 8u)
+        | ((min(blur_debt, 255u) & 255u) << 16u)
+        | ((min(key_shadow_tag, 255u) & 255u) << 24u);
 }
 
 uint compact_1_by_1(uint x) {
@@ -640,6 +691,7 @@ void tile_feeder_score_main(
     bool coarse_blur_enabled = (policy_flags.y != 0u);
     bool leading_edge_enabled = (policy_flags.z != 0u);
     bool light_inval_enabled = prev_light0_pos_inval.w > 0.5;
+    bool decoupled_light_enabled = previous_ball_center_unused.w > 0.5;
 
     float3 light0_delta = light0_pos_radius.xyz - prev_light0_pos_inval.xyz;
     float3 light1_delta = light1_pos_radius.xyz - prev_light1_pos_pbr.xyz;
@@ -731,10 +783,12 @@ void tile_feeder_score_main(
             float3 cached_color = float3(0.035, 0.055, 0.07);
             uint pixel_age = 0u;
             uint pixel_blur_debt = 0u;
+            uint pixel_key_tag = 0u;
             bool cache_hit = false;
             bool pixel_moving = false;
             bool pixel_disoccluded = false;
             bool pixel_light_dirty = false;
+            bool pixel_key_shadow_dirty = false;
 
             if (material > 0.0) {
                 local_non_sky += 1u;
@@ -782,6 +836,7 @@ void tile_feeder_score_main(
                             float3 perp1 = to_b1 - key_dir * proj1;
                             if ((proj0 > 0.0 && dot(perp0, perp0) < 1.25) || (proj1 > 0.0 && dot(perp1, perp1) < 1.25)) {
                                 pixel_light_dirty = true;
+                                pixel_key_shadow_dirty = true;
                                 local_max_light_urg = max(local_max_light_urg, 240u);
                             } else {
                                 float3 to_l0 = light0_pos_radius.xyz - world_position;
@@ -822,6 +877,7 @@ void tile_feeder_score_main(
                     uint prev_mat = prev_vis & 255u;
                     uint prev_age = (prev_vis >> 8u) & 255u;
                     uint prev_blur = (prev_vis >> 16u) & 255u;
+                    uint prev_key_tag = (prev_vis >> 24u) & 255u;
                     bool prev_authoritative = prev_age < 255u;
 
                     float rel_z_err = abs(prev_z - expected_prev_z) / max(expected_prev_z, 0.25);
@@ -861,6 +917,11 @@ void tile_feeder_score_main(
                             }
                         } else {
                             cached_color = prev_color_texture.Load(int3(prev_coord, 0)).rgb;
+                            if (decoupled_light_enabled && !pixel_key_shadow_dirty && prev_key_tag > 0u) {
+                                out_static_base_uav[uint2(px, py)] = prev_static_base_texture.Load(int3(prev_coord, 0));
+                                out_static_nrm_uav[uint2(px, py)] = prev_static_nrm_texture.Load(int3(prev_coord, 0));
+                                pixel_key_tag = prev_key_tag;
+                            }
                         }
                         pixel_age = min(prev_age + 1u, 254u);
                         uint added_debt = resampled ? max(16u, min(96u, (uint)(length(uv_shift_px) * 12.0))) : 0u;
@@ -948,7 +1009,7 @@ void tile_feeder_score_main(
             }
 
             out_depth_uav[uint2(px, py)] = linear_view_depth;
-            out_vis_uav[uint2(px, py)] = pack_vis(mat_id, pixel_age, pixel_blur_debt);
+            out_vis_uav[uint2(px, py)] = pack_vis(mat_id, pixel_age, pixel_blur_debt, pixel_key_tag);
             out_color_uav[uint2(px, py)] = float4(cached_color, 1.0);
     }
 
@@ -1258,9 +1319,10 @@ void tile_execute_main(
 
         uint vis_word = out_vis_uav[uint2(px, py)];
         uint mat_id = vis_word & 255u;
+        uint key_tag = (vis_word >> 24u) & 255u;
         if (mat_id == 0u) {
             out_color_uav[uint2(px, py)] = float4(0.035, 0.055, 0.07, 1.0);
-            out_vis_uav[uint2(px, py)] = pack_vis(0u, 0u, 0u);
+            out_vis_uav[uint2(px, py)] = pack_vis(0u, 0u, 0u, 0u);
             continue;
         }
 
@@ -1275,7 +1337,50 @@ void tile_execute_main(
         float3 to_hit = world_position - camera_position;
         float distance_travelled = length(to_hit);
         float shadow_jitter = frac(52.9829189 * frac(dot(float2((float)px, (float)py), float2(0.06711056, 0.00583715))));
-        float3 shaded = evaluate_pbr_shading(world_position, camera_position, distance_travelled, mat_id, ball_center, linear_view_depth, shadow_jitter);
+        bool decoupled_enabled = previous_ball_center_unused.w > 0.5;
+        float3 shaded = float3(0.0, 0.0, 0.0);
+        uint out_key_tag = key_tag;
+        if (decoupled_enabled && key_tag > 0u && mat_id != 7u) {
+            float4 s_base = out_static_base_uav[uint2(px, py)];
+            float4 s_nrm = out_static_nrm_uav[uint2(px, py)];
+            float n_len = length(s_nrm.rgb);
+            float3 cached_normal = s_nrm.rgb / max(n_len, 1e-4);
+            float cached_ao = saturate((n_len - 0.25) * (1.0 / 0.75));
+            float cached_key_shadow = (float)(key_tag - 1u) * (1.0 / 254.0);
+            float3 geom_n = analytic_or_sdf_normal(world_position, mat_id, ball_center);
+            shaded = evaluate_dynamic_pbr_from_surface(
+                world_position,
+                camera_position,
+                distance_travelled,
+                mat_id,
+                ball_center,
+                shadow_jitter,
+                geom_n,
+                s_base.rgb,
+                cached_normal,
+                s_base.a,
+                s_nrm.a,
+                cached_ao,
+                cached_key_shadow);
+        } else {
+            float4 s_base;
+            float4 s_nrm;
+            shaded = evaluate_pbr_shading_and_cache(
+                world_position,
+                camera_position,
+                distance_travelled,
+                mat_id,
+                ball_center,
+                linear_view_depth,
+                shadow_jitter,
+                s_base,
+                s_nrm,
+                out_key_tag);
+            if (decoupled_enabled && out_key_tag > 0u) {
+                out_static_base_uav[uint2(px, py)] = s_base;
+                out_static_nrm_uav[uint2(px, py)] = s_nrm;
+            }
+        }
         if (load_iters > 0u) {
             float3 n_stress = (load_kind == 1u) ? surface_normal(world_position, ball_center) : float3(0.0, 1.0, 0.0);
             shaded += synthetic_stress_modulation(world_position, n_stress, ball_center, current_uv, load_iters, load_kind);
@@ -1283,7 +1388,7 @@ void tile_execute_main(
 
         float3 tonemapped = aces_tonemap(shaded);
         out_color_uav[uint2(px, py)] = float4(tonemapped, 1.0);
-        out_vis_uav[uint2(px, py)] = pack_vis(mat_id, 0u, 0u);
+        out_vis_uav[uint2(px, py)] = pack_vis(mat_id, 0u, 0u, out_key_tag);
     }
 
     uint wave_shaded = WaveActiveSum(local_shaded);

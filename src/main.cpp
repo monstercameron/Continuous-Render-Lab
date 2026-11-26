@@ -89,6 +89,7 @@ public:
         bool tile_grid_enabled,
         bool pbr_enabled,
         bool light_inval_enabled,
+        bool decoupled_light_enabled,
         bool governor_enabled,
         bool governor_bypass_active,
         std::int32_t governor_effective_budget_pct,
@@ -121,6 +122,7 @@ public:
         std::atomic_ref<std::int32_t>(state_->tile_grid_enabled).store(tile_grid_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->pbr_enabled).store(pbr_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->light_inval_enabled).store(light_inval_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->decoupled_light_enabled).store(decoupled_light_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->governor_enabled).store(governor_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->governor_bypass_active).store(governor_bypass_active ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->governor_effective_budget_pct).store(governor_effective_budget_pct, std::memory_order_release);
@@ -416,6 +418,7 @@ struct AppContext {
     bool tile_grid_enabled = true;
     bool pbr_enabled = true;
     bool light_inval_enabled = true;
+    bool decoupled_light_enabled = true;
     bool overlay_enabled = true;
     bool vsync_enabled = false;
     bool paused = false;
@@ -582,6 +585,11 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 app->light_inval_enabled = !app->light_inval_enabled;
                 return 0;
             }
+            if (wparam == 'Y') {
+                app->decoupled_light_enabled = !app->decoupled_light_enabled;
+                if (app->renderer) app->renderer->invalidate_cache();
+                return 0;
+            }
             if (wparam == 'S') {
                 app->tile_shape = static_cast<continuous_render_lab::TileShape>((static_cast<int>(app->tile_shape) + 1) % 8);
                 if (app->renderer) app->renderer->invalidate_cache();
@@ -717,6 +725,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     break;
                 case continuous_render_lab::ControlCommand::set_light_inval:
                     app->light_inval_enabled = (val != 0);
+                    break;
+                case continuous_render_lab::ControlCommand::set_decoupled_light:
+                    app->decoupled_light_enabled = (val != 0);
+                    if (app->renderer) app->renderer->invalidate_cache();
                     break;
                 case continuous_render_lab::ControlCommand::set_governor:
                     app->governor.enabled = (val != 0);
@@ -952,6 +964,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             cfg.tile_grid_enabled = app.tile_grid_enabled;
             cfg.pbr_enabled = app.pbr_enabled;
             cfg.light_inval_enabled = app.light_inval_enabled;
+            cfg.decoupled_light_enabled = app.decoupled_light_enabled;
             cfg.overlay_enabled = app.overlay_enabled;
             cfg.vsync_enabled = app.vsync_enabled;
             cfg.hud = &hud;
@@ -1071,6 +1084,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 app.tile_grid_enabled,
                 app.pbr_enabled,
                 app.light_inval_enabled,
+                app.decoupled_light_enabled,
                 app.governor.enabled,
                 app.governor.bypass_active,
                 effective_budget_pct,

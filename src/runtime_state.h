@@ -46,6 +46,7 @@ enum class ControlCommand : WPARAM {
     set_light_inval = 26,
     set_governor = 27,
     trigger_cut = 28,
+    set_decoupled_light = 29,
 };
 
 enum class LoadKind : std::int32_t {
@@ -235,6 +236,7 @@ struct RuntimeState {
     std::int32_t tile_grid_enabled;
     std::int32_t pbr_enabled;
     std::int32_t light_inval_enabled;
+    std::int32_t decoupled_light_enabled;
     std::int32_t governor_enabled;
     std::int32_t governor_bypass_active;
     std::int32_t governor_effective_budget_pct;

@@ -67,6 +67,7 @@ struct RenderFrameConfig {
     bool tile_grid_enabled = true;
     bool pbr_enabled = true;
     bool light_inval_enabled = true;
+    bool decoupled_light_enabled = true;
     bool overlay_enabled = true;
     bool vsync_enabled = false;
     const HudOverlayState* hud = nullptr;
@@ -97,7 +98,7 @@ public:
 private:
     static constexpr UINT swap_chain_buffer_count = 2;
     static constexpr UINT cache_slot_count = 2;
-    static constexpr UINT compute_descriptors_per_slot = 13;
+    static constexpr UINT compute_descriptors_per_slot = 17;
     static constexpr UINT present_descriptors_per_slot = 3;
     static constexpr UINT max_tile_capacity = 262144;
     static constexpr UINT indirect_u32_count = 32;
@@ -123,10 +124,14 @@ private:
         Microsoft::WRL::ComPtr<ID3D12Resource> depth_target;
         Microsoft::WRL::ComPtr<ID3D12Resource> vis_target;
         Microsoft::WRL::ComPtr<ID3D12Resource> tile_dir_target;
+        Microsoft::WRL::ComPtr<ID3D12Resource> static_base_target;
+        Microsoft::WRL::ComPtr<ID3D12Resource> static_nrm_target;
         D3D12_RESOURCE_STATES color_state = D3D12_RESOURCE_STATE_COMMON;
         D3D12_RESOURCE_STATES depth_state = D3D12_RESOURCE_STATE_COMMON;
         D3D12_RESOURCE_STATES vis_state = D3D12_RESOURCE_STATE_COMMON;
         D3D12_RESOURCE_STATES tile_dir_state = D3D12_RESOURCE_STATE_COMMON;
+        D3D12_RESOURCE_STATES static_base_state = D3D12_RESOURCE_STATE_COMMON;
+        D3D12_RESOURCE_STATES static_nrm_state = D3D12_RESOURCE_STATE_COMMON;
     };
 
     void create_pipelines();

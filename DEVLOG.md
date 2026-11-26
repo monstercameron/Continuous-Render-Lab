@@ -1,5 +1,15 @@
 # Development log
 
+## v0.8.0 — Pillar 4: Decoupled persistent static-surface/AO/skylight cache vs. fast dynamic lighting (`Y` / `decoupled_light`)
+
+- Implemented a two-layer decoupled temporal shading cache (`shaders/tile_uarch.hlsl`, `src/renderer.h`, `src/renderer.cpp`, `src/runtime_state.h`, `src/main.cpp`, `src/cli.cpp`, `CMakeLists.txt`):
+  1. **Persistent View-Independent Static Layer (`static_base_target`, `static_nrm_target`, `vis[24..31]`)**: caches `albedo` + `roughness` (`R16G16B16A16_FLOAT`), `normal * (0.25 + 0.75 * ao)` + `metallic` (`R16G16B16A16_FLOAT`), and `8-bit` `key_shadow` (`vis` bits `24..31`, `0` = invalid, `1..255` = valid).
+  2. **Fast Decoupled Dynamic-Light Execution Path (`evaluate_dynamic_pbr_from_surface`, hotkey `Y`, CLI `set <pid> decoupled_light on|off`)**: when a static-camera pixel is invalidated only by moving `light0` / `light1` (not by geometry motion or moving sphere skylight shadows), `tile_execute_main` skips both `8×` anisotropic `SampleGrad` texture-array lookups, `compute_sdf_ao` (5 SDF evaluations), and `trace_directional_soft_shadow` (28 SDF occluder marches), evaluating only Cook-Torrance BRDF + dynamic shadows from cached surface state.
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, clean D3D12 Debug Layer validation (`present=77, decoupled=True, shaded=648`, `0` errors), A/B benchmarks, and full ground-truth PSNR validation on **NVIDIA RTX Spark N1X** (`1280×720`, unlocked peak clocks):
+  - `dynamic_light` (`100%` budget): monolithic `E=292 µs` (`1,344` tiles, `0.217 µs/tile`, `544.9 µs` total) vs. decoupled **`E=179 µs`** (`1,632` tiles, `0.110 µs/tile` — **`1.98×` faster shading per tile**, `483.9 µs` total).
+  - `dynamic_light` (`18%` budget, `648` tiles): monolithic `E=154 µs` (`462.3 µs` total) vs. decoupled **`E=92 µs` (`1.67×` faster Execute**, `441.5 µs` total) — also confirming the `research.md` §6.2 bandwidth tradeoff where copying two `R16G16B16A16_FLOAT` cache surfaces adds `Feeder` copy traffic that offsets ALU gains when `E` is already tiny.
+  - Ground-truth PSNR (`scripts/run_quality_harness.py`): `dynamic_light` **`60.43 dB`** (`seam=0.777×`), `slow_object` **`50.99 dB`**, `full_motion_4d` leading **`38.90 / 41.00 dB`** (`seam=0.981×`), `forward_foe` center FOE **`31.91 / 39.24 dB`** (`seam=1.003×`).
+
 ## v0.7.0 — Phase E2: Linear thread flattening for non-square strips and Hierarchical `16×16` + `4×4` sub-tile dirty bitmasks (`16x16h`)
 
 - Completed the Phase `E2` Tile Size & Shape µarch upgrade (`shaders/tile_uarch.hlsl`, `src/runtime_state.h`, `src/renderer.cpp`, `src/main.cpp`, `src/cli.cpp`, `CMakeLists.txt`):

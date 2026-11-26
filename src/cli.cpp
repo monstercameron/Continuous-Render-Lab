@@ -206,6 +206,7 @@ int command_status(std::uint32_t pid) {
         << ",\"tile_grid\":" << (std::atomic_ref<const std::int32_t>(s->tile_grid_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"pbr\":" << (std::atomic_ref<const std::int32_t>(s->pbr_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"light_inval\":" << (std::atomic_ref<const std::int32_t>(s->light_inval_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"decoupled_light\":" << (std::atomic_ref<const std::int32_t>(s->decoupled_light_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"governor\":{\"enabled\":" << (std::atomic_ref<const std::int32_t>(s->governor_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"bypass\":" << (std::atomic_ref<const std::int32_t>(s->governor_bypass_active).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"effective_budget_pct\":" << std::atomic_ref<const std::int32_t>(s->governor_effective_budget_pct).load(std::memory_order_acquire)
@@ -351,6 +352,9 @@ int command_set(std::uint32_t pid, std::string_view key, std::string_view value)
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "light_inval") {
         cmd = continuous_render_lab::ControlCommand::set_light_inval;
+        encoded = (value == "on" || value == "1") ? 1 : 0;
+    } else if (key == "decoupled_light") {
+        cmd = continuous_render_lab::ControlCommand::set_decoupled_light;
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "governor") {
         cmd = continuous_render_lab::ControlCommand::set_governor;

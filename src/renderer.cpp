@@ -285,14 +285,14 @@ void Renderer::create_pipelines() {
 
     D3D12_DESCRIPTOR_RANGE srv_range{};
     srv_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srv_range.NumDescriptors = 6;
+    srv_range.NumDescriptors = 8;
     srv_range.BaseShaderRegister = 0;
 
     D3D12_DESCRIPTOR_RANGE uav_range{};
     uav_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-    uav_range.NumDescriptors = 7;
+    uav_range.NumDescriptors = 9;
     uav_range.BaseShaderRegister = 0;
-    uav_range.OffsetInDescriptorsFromTableStart = 6;
+    uav_range.OffsetInDescriptorsFromTableStart = 8;
 
     D3D12_DESCRIPTOR_RANGE compute_ranges[2] = {srv_range, uav_range};
 
@@ -845,10 +845,14 @@ void Renderer::create_cache_targets() {
         cache_slots_[i].depth_target = make_tex(viewport_width_, viewport_height_, DXGI_FORMAT_R32_FLOAT);
         cache_slots_[i].vis_target = make_tex(viewport_width_, viewport_height_, DXGI_FORMAT_R32_UINT);
         cache_slots_[i].tile_dir_target = make_tex(dir_alloc_width_, dir_alloc_height_, DXGI_FORMAT_R32G32_UINT);
+        cache_slots_[i].static_base_target = make_tex(viewport_width_, viewport_height_, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        cache_slots_[i].static_nrm_target = make_tex(viewport_width_, viewport_height_, DXGI_FORMAT_R16G16B16A16_FLOAT);
         cache_slots_[i].color_state = D3D12_RESOURCE_STATE_COMMON;
         cache_slots_[i].depth_state = D3D12_RESOURCE_STATE_COMMON;
         cache_slots_[i].vis_state = D3D12_RESOURCE_STATE_COMMON;
         cache_slots_[i].tile_dir_state = D3D12_RESOURCE_STATE_COMMON;
+        cache_slots_[i].static_base_state = D3D12_RESOURCE_STATE_COMMON;
+        cache_slots_[i].static_nrm_state = D3D12_RESOURCE_STATE_COMMON;
     }
 
     auto create_tex_srv = [&](ID3D12Resource* res, DXGI_FORMAT fmt, D3D12_CPU_DESCRIPTOR_HANDLE handle) {
@@ -912,6 +916,10 @@ void Renderer::create_cache_targets() {
         h.ptr += srv_descriptor_stride_;
         create_tex_array_srv(pbr_normal_rough_array_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, 10u, 4u, h);
         h.ptr += srv_descriptor_stride_;
+        create_tex_srv(cache_slots_[read_slot].static_base_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
+        h.ptr += srv_descriptor_stride_;
+        create_tex_srv(cache_slots_[read_slot].static_nrm_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
+        h.ptr += srv_descriptor_stride_;
 
         create_tex_uav(cache_slots_[write_slot].color_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
         h.ptr += srv_descriptor_stride_;
@@ -927,6 +935,10 @@ void Renderer::create_cache_targets() {
         create_structured_uav(tile_candidate_meta_uav_.Get(), max_tile_capacity, h);
         h.ptr += srv_descriptor_stride_;
         create_raw_uav(tile_indirect_args_uav_.Get(), indirect_u32_count, h);
+        h.ptr += srv_descriptor_stride_;
+        create_tex_uav(cache_slots_[write_slot].static_base_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
+        h.ptr += srv_descriptor_stride_;
+        create_tex_uav(cache_slots_[write_slot].static_nrm_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
     }
 
     for (UINT slot = 0; slot < cache_slot_count; ++slot) {
@@ -1152,7 +1164,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     tile_cb.previous_ball_center_unused[0] = config.snapshot.previous_ball_center.x;
     tile_cb.previous_ball_center_unused[1] = config.snapshot.previous_ball_center.y;
     tile_cb.previous_ball_center_unused[2] = config.snapshot.previous_ball_center.z;
-    tile_cb.previous_ball_center_unused[3] = 0.0f;
+    tile_cb.previous_ball_center_unused[3] = config.decoupled_light_enabled ? 1.0f : 0.0f;
 
     tile_cb.motion_4d_params[0] = config.snapshot.motion_4d.lead_dir_x;
     tile_cb.motion_4d_params[1] = config.snapshot.motion_4d.lead_dir_y;
@@ -1255,11 +1267,15 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     transition_resource(command_list_.Get(), cache_slots_[read_slot].depth_target.Get(), cache_slots_[read_slot].depth_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     transition_resource(command_list_.Get(), cache_slots_[read_slot].vis_target.Get(), cache_slots_[read_slot].vis_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     transition_resource(command_list_.Get(), cache_slots_[read_slot].tile_dir_target.Get(), cache_slots_[read_slot].tile_dir_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transition_resource(command_list_.Get(), cache_slots_[read_slot].static_base_target.Get(), cache_slots_[read_slot].static_base_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transition_resource(command_list_.Get(), cache_slots_[read_slot].static_nrm_target.Get(), cache_slots_[read_slot].static_nrm_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
     transition_resource(command_list_.Get(), cache_slots_[write_slot].color_target.Get(), cache_slots_[write_slot].color_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     transition_resource(command_list_.Get(), cache_slots_[write_slot].depth_target.Get(), cache_slots_[write_slot].depth_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     transition_resource(command_list_.Get(), cache_slots_[write_slot].vis_target.Get(), cache_slots_[write_slot].vis_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     transition_resource(command_list_.Get(), cache_slots_[write_slot].tile_dir_target.Get(), cache_slots_[write_slot].tile_dir_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    transition_resource(command_list_.Get(), cache_slots_[write_slot].static_base_target.Get(), cache_slots_[write_slot].static_base_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    transition_resource(command_list_.Get(), cache_slots_[write_slot].static_nrm_target.Get(), cache_slots_[write_slot].static_nrm_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
     const std::uint64_t indirect_bytes = static_cast<std::uint64_t>(indirect_u32_count) * sizeof(std::uint32_t);
     transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_COPY_DEST);
