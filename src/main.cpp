@@ -710,7 +710,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 std::snprintf(
                     line3,
                     sizeof(line3),
-                    "[SPACE]SLOW/4D [1-7]DIR [V]VIEW [S]SHAPE [B]BUDGET [L]LEAD [F]BLUR");
+                    "[SPC]4D [1-7]DIR [V]VIEW [S]SHAPE [B]BDGT [L]LEAD [F]BLUR");
                 write_hud_line(hud.lines[0], line0);
                 write_hud_line(hud.lines[1], line1);
                 write_hud_line(hud.lines[2], line2);

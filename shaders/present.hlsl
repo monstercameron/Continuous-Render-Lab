@@ -2,6 +2,7 @@ cbuffer PresentConstants : register(b0) {
     float4 viewport_and_flags;
     float4 motion_arrow_params;
     uint4 tile_grid_params;
+    float4 visual_flags;
 };
 
 cbuffer HudConstants : register(b1) {
@@ -216,9 +217,6 @@ float4 pixel_main(VertexOutput input) : SV_Target {
     uint tiles_x = max(tile_grid_params.z, 1u);
     uint tiles_y = max(tile_grid_params.w, 1u);
 
-    float3 linear_scene = scene_color_texture.SampleLevel(linear_clamp_sampler, uv, 0).rgb;
-    float3 output_color = pow(saturate(linear_scene), 1.0 / 2.2);
-
     uint2 tile_coord = min(uint2((uint)pixel_pos.x / tile_w, (uint)pixel_pos.y / tile_h), uint2(tiles_x - 1u, tiles_y - 1u));
     uint2 dir_word = tile_dir_texture.Load(int3(tile_coord, 0));
 
@@ -228,6 +226,25 @@ float4 pixel_main(VertexOutput input) : SV_Target {
     float dim_g = (float)((dir_word.x >> 22u) & 255u) * (1.0 / 255.0);
     float dim_l = (float)(dir_word.y & 255u) * (1.0 / 255.0);
     float dim_t = (float)((dir_word.y >> 8u) & 255u) * (1.0 / 255.0);
+
+    float2 lead_dir = motion_arrow_params.xy;
+    float motion_speed = motion_arrow_params.z;
+    float foe_weight = motion_arrow_params.w;
+
+    bool blur_enabled = visual_flags.x > 0.5;
+    float3 linear_scene = scene_color_texture.SampleLevel(linear_clamp_sampler, uv, 0).rgb;
+    if (blur_enabled && (tile_state == 2u || tile_state == 3u) && motion_speed > 0.20) {
+        float2 blur_axis = (foe_weight > 0.5)
+            ? normalize((uv - 0.5) + float2(1e-4, 1e-4))
+            : float2(lead_dir.x, -lead_dir.y);
+        float2 blur_step = blur_axis * (motion_speed * 0.0085);
+        float3 s_m2 = scene_color_texture.SampleLevel(linear_clamp_sampler, saturate(uv - blur_step * 2.0), 0).rgb;
+        float3 s_m1 = scene_color_texture.SampleLevel(linear_clamp_sampler, saturate(uv - blur_step), 0).rgb;
+        float3 s_p1 = scene_color_texture.SampleLevel(linear_clamp_sampler, saturate(uv + blur_step), 0).rgb;
+        float3 s_p2 = scene_color_texture.SampleLevel(linear_clamp_sampler, saturate(uv + blur_step * 2.0), 0).rgb;
+        linear_scene = (s_m2 + s_m1 * 2.0 + linear_scene * 2.0 + s_p1 * 2.0 + s_p2) * 0.125;
+    }
+    float3 output_color = pow(saturate(linear_scene), 1.0 / 2.2);
 
     float2 in_tile = float2((float)((uint)pixel_pos.x % tile_w), (float)((uint)pixel_pos.y % tile_h));
     bool on_tile_edge = (in_tile.x < 1.0) || (in_tile.y < 1.0);
@@ -282,10 +299,6 @@ float4 pixel_main(VertexOutput input) : SV_Target {
             output_color = float3(0.95, 0.98, 1.0);
         }
     }
-
-    float2 lead_dir = motion_arrow_params.xy;
-    float motion_speed = motion_arrow_params.z;
-    float foe_weight = motion_arrow_params.w;
 
     if (overlay_enabled && view_mode != 3) {
         float2 gaze_ndc = lead_dir * (0.62 * motion_speed * (1.0 - foe_weight));

@@ -1,5 +1,13 @@
 # Development log
 
+## v0.2.1 — Enforce Authoritative History Firewall (display-only velocity blur + per-pixel `blur_debt` post-motion sharpening wave)
+
+- Fixed persistent post-motion blur exposed during interactive manual camera moves (`shaders/tile_uarch.hlsl`, `shaders/present.hlsl`, `src/main.cpp`, `CMakeLists.txt`):
+  1. **History Firewall Enforcement**: moved directional velocity motion blur strictly into the read-only presentation pass (`shaders/present.hlsl`) for `COARSE_BLUR` and `STARVED_TRAILING` tiles while `motion_speed > 0.20`, so display-time blur never feeds back into the authoritative persistent cache (`out_color_uav`).
+  2. **Per-Pixel Resampling & Blur Provenance (`blur_debt` in `out_vis_uav` bits `16..23`)**: pixels resampled sub-pixel during camera motion accumulate `blur_debt` (`0..255`), and coarse/uncached pixels carry `age = 255, blur_debt = 255`. The moment camera motion settles (`!full_camera_moving`), all tiles with `blur_debt > 0` automatically enter the Priority Queue (highest blur debt + center-first) and sharpen back to native `1×1` (`age = 0, blur_debt = 0`) over ~5–6 refreshes before settling back to ~1.4% moving-object-only shading.
+  3. **HUD Line 3 Fit**: shortened hotkey hint line in `src/main.cpp` so all 7 shortcuts fit inside 64 columns without clipping.
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, and live post-motion sharpening convergence on **NVIDIA RTX Spark N1X** (`1280×720`, `120 Hz`, `18%` budget): freezing mid-sweep (`full_motion_4d`, `shaded=648, cached=276, coarse=1686, starved=990`) triggered an immediate center-out sharpening wave (`+15 ms`: `shaded=648, cached=1944, evicted=1008`) that converged to **`3,600 / 3,600` sharp native `1×1` cached tiles (`shaded=0, coarse=0`) within ~35–42 ms** (~5 refreshes).
+
 ## v0.2.0 — Interactive 4D Leading-Edge Tile µarch Demo (Feeder, 4D Scorer, 8-Bin Morton Queue, Indirect Execution, Live Tile Shapes & CLI)
 
 - Bootstrapped the first live Direct3D 12 Tile µarch demo using shared Windows ARM64 D3D12, DWM deadline pacer, NEON math, and 5×7 bitmap HUD patterns from `Frame Warp Lab`:

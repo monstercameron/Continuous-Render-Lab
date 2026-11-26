@@ -37,6 +37,7 @@ struct PresentConstantsData {
     float viewport_and_flags[4];
     float motion_arrow_params[4];
     std::uint32_t tile_grid_params[4];
+    float visual_flags[4];
 };
 
 struct HudConstantsData {
@@ -837,6 +838,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     present_cb.tile_grid_params[1] = tile_dims.height;
     present_cb.tile_grid_params[2] = tiles_x;
     present_cb.tile_grid_params[3] = tiles_y;
+    present_cb.visual_flags[0] = config.coarse_blur_enabled ? 1.0f : 0.0f;
 
     std::memcpy(mapped_present_constants_ + static_cast<std::size_t>(buffer_index) * present_constant_stride, &present_cb, sizeof(present_cb));
 

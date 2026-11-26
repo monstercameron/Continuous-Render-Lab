@@ -37,6 +37,8 @@ groupshared uint g_moving_count;
 groupshared uint g_non_sky_count;
 groupshared uint g_max_age_in_tile;
 groupshared uint g_uncached_count;
+groupshared uint g_softened_count;
+groupshared uint g_max_blur_debt;
 groupshared float3 g_coarse_block_color[16];
 groupshared uint g_coarse_block_mat[16];
 
@@ -197,8 +199,8 @@ bool project_to_previous_uv(float3 previous_world_position, out float2 out_uv, o
     return out_uv.x >= 0.0 && out_uv.x <= 1.0 && out_uv.y >= 0.0 && out_uv.y <= 1.0;
 }
 
-uint pack_vis(uint material_id, uint age, uint surface_hash) {
-    return (material_id & 255u) | ((min(age, 255u) & 255u) << 8u) | ((surface_hash & 65535u) << 16u);
+uint pack_vis(uint material_id, uint age, uint blur_debt) {
+    return (material_id & 255u) | ((min(age, 255u) & 255u) << 8u) | ((min(blur_debt, 255u) & 255u) << 16u);
 }
 
 uint compact_1_by_1(uint x) {
@@ -234,6 +236,8 @@ void tile_feeder_score_main(
         g_non_sky_count = 0u;
         g_max_age_in_tile = 0u;
         g_uncached_count = 0u;
+        g_softened_count = 0u;
+        g_max_blur_debt = 0u;
     }
     if (local_linear < 16u) {
         g_coarse_block_color[local_linear] = float3(0.035, 0.055, 0.07);
@@ -268,14 +272,16 @@ void tile_feeder_score_main(
         : 1.0;
 
     bool tile_is_trailing_starved = leading_edge_enabled && full_camera_moving && (expected_lifetime < 0.24);
-    bool apply_velocity_blur = coarse_blur_enabled && full_camera_moving && (motion_speed > 0.28) && (leading_alignment < 0.25);
+    bool apply_velocity_blur = coarse_blur_enabled && full_camera_moving && (motion_speed > 0.22) && (leading_alignment < 0.25);
 
     uint local_dirty = 0u;
     uint local_disoccl = 0u;
     uint local_moving = 0u;
     uint local_non_sky = 0u;
     uint local_uncached = 0u;
+    uint local_softened = 0u;
     uint local_max_age = 0u;
+    uint local_max_blur = 0u;
 
     uint coarse_cells_x = max(min(tile_w / 4u, 4u), 1u);
     uint coarse_cells_y = max(min(tile_h / 4u, 4u), 1u);
@@ -319,6 +325,7 @@ void tile_feeder_score_main(
             float linear_view_depth = 1000.0;
             float3 cached_color = float3(0.035, 0.055, 0.07);
             uint pixel_age = 0u;
+            uint pixel_blur_debt = 0u;
             bool cache_hit = false;
             bool pixel_moving = false;
             bool pixel_disoccluded = false;
@@ -348,15 +355,12 @@ void tile_feeder_score_main(
                     uint prev_vis = prev_vis_texture.Load(int3(prev_coord, 0));
                     uint prev_mat = prev_vis & 255u;
                     uint prev_age = (prev_vis >> 8u) & 255u;
+                    uint prev_blur = (prev_vis >> 16u) & 255u;
                     bool prev_authoritative = prev_age < 255u;
 
-                    if (apply_velocity_blur) {
-                        float2 blur_dir = float2(lead_dir.x, -lead_dir.y) * (motion_speed * 0.012);
-                        float3 b0 = prev_color_texture.SampleLevel(linear_clamp_sampler, saturate(previous_uv - blur_dir), 0).rgb;
-                        float3 b1 = prev_color_texture.SampleLevel(linear_clamp_sampler, saturate(previous_uv), 0).rgb;
-                        float3 b2 = prev_color_texture.SampleLevel(linear_clamp_sampler, saturate(previous_uv + blur_dir), 0).rgb;
-                        cached_color = (b0 + b1 + b2) * (1.0 / 3.0);
-                    } else if (full_camera_moving) {
+                    float2 uv_shift_px = abs((previous_uv - current_uv) * viewport_size);
+                    bool resampled = (uv_shift_px.x > 0.08) || (uv_shift_px.y > 0.08);
+                    if (resampled) {
                         cached_color = sample_catmull_rom_5tap(previous_uv, viewport_size, inv_viewport);
                     } else {
                         cached_color = prev_color_texture.Load(int3(prev_coord, 0)).rgb;
@@ -367,17 +371,36 @@ void tile_feeder_score_main(
                     bool mat_match = (prev_mat == mat_id);
                     if (depth_match && mat_match && !pixel_moving && prev_authoritative) {
                         pixel_age = min(prev_age + 1u, 254u);
-                        cache_hit = true;
+                        uint added_debt = resampled ? max(16u, min(96u, (uint)(length(uv_shift_px) * 12.0))) : 0u;
+                        if (apply_velocity_blur) {
+                            added_debt = max(added_debt, 64u);
+                        }
+                        pixel_blur_debt = min(prev_blur + added_debt, 255u);
+                        if (pixel_blur_debt > 0u) {
+                            local_softened += 1u;
+                            local_max_blur = max(local_max_blur, pixel_blur_debt);
+                        }
+                        if (!full_camera_moving && pixel_blur_debt > 0u) {
+                            cache_hit = false;
+                        } else {
+                            cache_hit = true;
+                        }
                     } else {
                         pixel_age = 255u;
+                        pixel_blur_debt = 255u;
                         local_uncached += 1u;
+                        local_softened += 1u;
+                        local_max_blur = 255u;
                         if (!pixel_moving) {
                             pixel_disoccluded = true;
                         }
                     }
                 } else {
                     pixel_age = 255u;
+                    pixel_blur_debt = 255u;
                     local_uncached += 1u;
+                    local_softened += 1u;
+                    local_max_blur = 255u;
                     if (!pixel_moving) {
                         pixel_disoccluded = true;
                     }
@@ -408,7 +431,7 @@ void tile_feeder_score_main(
             }
 
             out_depth_uav[uint2(px, py)] = linear_view_depth;
-            out_vis_uav[uint2(px, py)] = pack_vis(mat_id, pixel_age, 0u);
+            out_vis_uav[uint2(px, py)] = pack_vis(mat_id, pixel_age, pixel_blur_debt);
             out_color_uav[uint2(px, py)] = float4(cached_color, 1.0);
         }
     }
@@ -418,7 +441,9 @@ void tile_feeder_score_main(
     uint wave_moving = WaveActiveSum(local_moving);
     uint wave_non_sky = WaveActiveSum(local_non_sky);
     uint wave_uncached = WaveActiveSum(local_uncached);
+    uint wave_softened = WaveActiveSum(local_softened);
     uint wave_max_age = WaveActiveMax(local_max_age);
+    uint wave_max_blur = WaveActiveMax(local_max_blur);
     if (WaveIsFirstLane()) {
         uint unused_prev;
         if (wave_dirty > 0u) InterlockedAdd(g_dirty_pixel_count, wave_dirty, unused_prev);
@@ -426,7 +451,9 @@ void tile_feeder_score_main(
         if (wave_moving > 0u) InterlockedAdd(g_moving_count, wave_moving, unused_prev);
         if (wave_non_sky > 0u) InterlockedAdd(g_non_sky_count, wave_non_sky, unused_prev);
         if (wave_uncached > 0u) InterlockedAdd(g_uncached_count, wave_uncached, unused_prev);
+        if (wave_softened > 0u) InterlockedAdd(g_softened_count, wave_softened, unused_prev);
         if (wave_max_age > 0u) InterlockedMax(g_max_age_in_tile, wave_max_age, unused_prev);
+        if (wave_max_blur > 0u) InterlockedMax(g_max_blur_debt, wave_max_blur, unused_prev);
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -459,22 +486,23 @@ void tile_feeder_score_main(
         float disoccl_frac = (float)g_disoccluded_count / tile_area;
         float moving_frac = (float)g_moving_count / tile_area;
         float dirty_frac = (float)g_dirty_pixel_count / tile_area;
+        float blur_debt_norm = (float)g_max_blur_debt * (1.0 / 255.0);
 
-        float dim_error = saturate(disoccl_frac * 2.2 + moving_frac * 2.0 + dirty_frac * 1.4);
+        float dim_error = saturate(disoccl_frac * 2.2 + moving_frac * 2.0 + dirty_frac * 1.2 + blur_debt_norm * 0.85);
 
         float2 shifted_gaze = lead_dir * (0.62 * motion_speed * (1.0 - foe_weight));
         float gaze_dist_sq = dot(tile_ndc - shifted_gaze, tile_ndc - shifted_gaze);
         float leading_strip_boost = full_camera_moving ? saturate(leading_alignment * 1.35) : 0.0;
         float dim_gaze = full_camera_moving
             ? saturate(exp(-1.55 * gaze_dist_sq) * 0.70 + leading_strip_boost * 0.65)
-            : saturate(exp(-0.85 * dot(tile_ndc, tile_ndc)) * 0.65 + 0.35);
+            : saturate(exp(-0.85 * dot(tile_ndc, tile_ndc)) * 0.70 + 0.30);
 
         float dim_lifetime = expected_lifetime;
 
         float age_norm = saturate((float)g_max_age_in_tile / 48.0);
         float dim_temporal = full_camera_moving
             ? saturate(0.30 + decel_boost * 0.55 + (g_uncached_count > 0u ? 0.45 : age_norm * 0.35))
-            : saturate((g_dirty_pixel_count > 0u) ? 1.0 : age_norm * 0.25);
+            : saturate((g_dirty_pixel_count > 0u || g_softened_count > 0u) ? (0.45 + 0.55 * blur_debt_norm) : age_norm * 0.25);
 
         float combined_priority = 0.0;
         if (full_camera_moving) {
@@ -485,8 +513,8 @@ void tile_feeder_score_main(
                 combined_priority = saturate(max(dim_error, 0.25) * (0.5 + 0.5 * dim_temporal));
             }
         } else {
-            combined_priority = (g_dirty_pixel_count > 0u)
-                ? saturate(0.35 + 0.65 * dim_error)
+            combined_priority = (g_dirty_pixel_count > 0u || g_softened_count > 0u)
+                ? saturate((0.30 + 0.70 * dim_error) * (0.45 + 0.55 * dim_gaze))
                 : 0.0;
         }
 
@@ -510,10 +538,10 @@ void tile_feeder_score_main(
         if (!has_prev_cache) {
             wants_full_shade = true;
         } else if (!full_camera_moving) {
-            wants_full_shade = (g_dirty_pixel_count > 0u);
+            wants_full_shade = (g_dirty_pixel_count > 0u) || (g_softened_count > 0u);
         } else {
             bool on_leading_zone = !leading_edge_enabled || (leading_alignment > 0.18) || (dim_gaze > 0.68 && dim_lifetime > 0.45);
-            wants_full_shade = !tile_is_trailing_starved && ((g_dirty_pixel_count > 0u && on_leading_zone) || (leading_edge_enabled && leading_alignment > 0.42 && (g_uncached_count > 0u || decel_boost > 0.08 || g_max_age_in_tile > 2u)));
+            wants_full_shade = !tile_is_trailing_starved && ((g_dirty_pixel_count > 0u && on_leading_zone) || (leading_edge_enabled && leading_alignment > 0.42 && (g_uncached_count > 0u || decel_boost > 0.08 || g_max_blur_debt > 32u)));
         }
 
         uint tile_state = 0u;
