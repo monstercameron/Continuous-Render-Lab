@@ -1,5 +1,13 @@
 # Development log
 
+## v0.8.1 — Compress decoupled static cache 2× (`16 B/px → 8 B/px` octahedral `R8G8B8A8_UNORM`) and document independent-presentation boundary
+
+- Packed `static_base_target` (`sRGB(albedo), roughness`) and `static_nrm_target` (`oct_encode(normal), metallic, ao`) from `R16G16B16A16_FLOAT` down to `DXGI_FORMAT_R8G8B8A8_UNORM` (`shaders/tile_uarch.hlsl`, `src/renderer.cpp`, `CMakeLists.txt`), halving static-cache VRAM footprint (`14.1 MB → 7.0 MB` @ 720p) and memory bandwidth.
+- Updated `research.md` §6.5 to explicitly distinguish *selective shading under fixed-rate pacing* from *true asynchronous independent presentation (Block 9)*.
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, and unlocked-clock A/B benchmarks on **NVIDIA RTX Spark N1X** (`1280×720`, `dynamic_light`):
+  - `18%` budget (`648` tiles): eliminated the `Feeder` copy penalty (`F: 315 → 316 µs`) and cut Execute **`2.38×`** (`E: 195 → 82 µs`, total `502.6 → 482.0 µs`).
+  - `100%` budget: **`2.22×` faster shading per tile** (`0.275 → 0.124 µs/tile`, `E: 377 → 209 µs` while shading `1,686` vs `1,369` tiles).
+
 ## v0.8.0 — Pillar 4: Decoupled persistent static-surface/AO/skylight cache vs. fast dynamic lighting (`Y` / `decoupled_light`)
 
 - Implemented a two-layer decoupled temporal shading cache (`shaders/tile_uarch.hlsl`, `src/renderer.h`, `src/renderer.cpp`, `src/runtime_state.h`, `src/main.cpp`, `src/cli.cpp`, `CMakeLists.txt`):

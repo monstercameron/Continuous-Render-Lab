@@ -845,8 +845,8 @@ void Renderer::create_cache_targets() {
         cache_slots_[i].depth_target = make_tex(viewport_width_, viewport_height_, DXGI_FORMAT_R32_FLOAT);
         cache_slots_[i].vis_target = make_tex(viewport_width_, viewport_height_, DXGI_FORMAT_R32_UINT);
         cache_slots_[i].tile_dir_target = make_tex(dir_alloc_width_, dir_alloc_height_, DXGI_FORMAT_R32G32_UINT);
-        cache_slots_[i].static_base_target = make_tex(viewport_width_, viewport_height_, DXGI_FORMAT_R16G16B16A16_FLOAT);
-        cache_slots_[i].static_nrm_target = make_tex(viewport_width_, viewport_height_, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        cache_slots_[i].static_base_target = make_tex(viewport_width_, viewport_height_, DXGI_FORMAT_R8G8B8A8_UNORM);
+        cache_slots_[i].static_nrm_target = make_tex(viewport_width_, viewport_height_, DXGI_FORMAT_R8G8B8A8_UNORM);
         cache_slots_[i].color_state = D3D12_RESOURCE_STATE_COMMON;
         cache_slots_[i].depth_state = D3D12_RESOURCE_STATE_COMMON;
         cache_slots_[i].vis_state = D3D12_RESOURCE_STATE_COMMON;
@@ -916,9 +916,9 @@ void Renderer::create_cache_targets() {
         h.ptr += srv_descriptor_stride_;
         create_tex_array_srv(pbr_normal_rough_array_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, 10u, 4u, h);
         h.ptr += srv_descriptor_stride_;
-        create_tex_srv(cache_slots_[read_slot].static_base_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
+        create_tex_srv(cache_slots_[read_slot].static_base_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
         h.ptr += srv_descriptor_stride_;
-        create_tex_srv(cache_slots_[read_slot].static_nrm_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
+        create_tex_srv(cache_slots_[read_slot].static_nrm_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
         h.ptr += srv_descriptor_stride_;
 
         create_tex_uav(cache_slots_[write_slot].color_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
@@ -936,9 +936,9 @@ void Renderer::create_cache_targets() {
         h.ptr += srv_descriptor_stride_;
         create_raw_uav(tile_indirect_args_uav_.Get(), indirect_u32_count, h);
         h.ptr += srv_descriptor_stride_;
-        create_tex_uav(cache_slots_[write_slot].static_base_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
+        create_tex_uav(cache_slots_[write_slot].static_base_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
         h.ptr += srv_descriptor_stride_;
-        create_tex_uav(cache_slots_[write_slot].static_nrm_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
+        create_tex_uav(cache_slots_[write_slot].static_nrm_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
     }
 
     for (UINT slot = 0; slot < cache_slot_count; ++slot) {

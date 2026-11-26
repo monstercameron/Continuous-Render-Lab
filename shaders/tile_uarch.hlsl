@@ -382,6 +382,24 @@ float3 evaluate_cook_torrance(
     return (diffuse + specular) * radiance * ndotl;
 }
 
+float2 oct_encode(float3 n) {
+    n /= max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6);
+    float2 p = n.xy;
+    if (n.z < 0.0) {
+        p = (1.0 - abs(p.yx)) * float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+    }
+    return saturate(p * 0.5 + 0.5);
+}
+
+float3 oct_decode(float2 e) {
+    float2 p = e * 2.0 - 1.0;
+    float3 n = float3(p.x, p.y, 1.0 - abs(p.x) - abs(p.y));
+    float t = saturate(-n.z);
+    n.x += (n.x >= 0.0) ? -t : t;
+    n.y += (n.y >= 0.0) ? -t : t;
+    return normalize(n);
+}
+
 float3 evaluate_dynamic_pbr_from_surface(
     float3 world_position,
     float3 ray_origin,
@@ -522,8 +540,8 @@ float3 evaluate_pbr_shading_and_cache(
         : 0.0;
     float ao = compute_sdf_ao(world_position, geom_normal, ball_center);
 
-    out_static_base = float4(albedo, roughness);
-    out_static_nrm = float4(normal * (0.25 + 0.75 * ao), metallic);
+    out_static_base = float4(pow(saturate(albedo), 1.0 / 2.2), roughness);
+    out_static_nrm = float4(oct_encode(normal), metallic, ao);
     out_key_tag = 1u + min(254u, (uint)(saturate(key_shadow) * 254.0 + 0.5));
 
     return evaluate_dynamic_pbr_from_surface(
@@ -1343,9 +1361,10 @@ void tile_execute_main(
         if (decoupled_enabled && key_tag > 0u && mat_id != 7u) {
             float4 s_base = out_static_base_uav[uint2(px, py)];
             float4 s_nrm = out_static_nrm_uav[uint2(px, py)];
-            float n_len = length(s_nrm.rgb);
-            float3 cached_normal = s_nrm.rgb / max(n_len, 1e-4);
-            float cached_ao = saturate((n_len - 0.25) * (1.0 / 0.75));
+            float3 cached_albedo = pow(saturate(s_base.rgb), 2.2);
+            float3 cached_normal = oct_decode(s_nrm.rg);
+            float cached_metallic = s_nrm.b;
+            float cached_ao = s_nrm.a;
             float cached_key_shadow = (float)(key_tag - 1u) * (1.0 / 254.0);
             float3 geom_n = analytic_or_sdf_normal(world_position, mat_id, ball_center);
             shaded = evaluate_dynamic_pbr_from_surface(
@@ -1356,10 +1375,10 @@ void tile_execute_main(
                 ball_center,
                 shadow_jitter,
                 geom_n,
-                s_base.rgb,
+                cached_albedo,
                 cached_normal,
                 s_base.a,
-                s_nrm.a,
+                cached_metallic,
                 cached_ao,
                 cached_key_shadow);
         } else {
