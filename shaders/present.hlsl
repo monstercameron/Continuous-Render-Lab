@@ -3,6 +3,14 @@ cbuffer PresentConstants : register(b0) {
     float4 motion_arrow_params;
     uint4 tile_grid_params;
     float4 visual_flags;
+    float4 cur_cam_pos_tany;
+    float4 cur_cam_right_tanx;
+    float4 cur_cam_up_warp;
+    float4 cur_cam_fwd_unused;
+    float4 pub_cam_pos_rcptany;
+    float4 pub_cam_right_rcptanx;
+    float4 pub_cam_up_unused;
+    float4 pub_cam_fwd_unused;
 };
 
 cbuffer HudConstants : register(b1) {
@@ -232,19 +240,48 @@ float4 pixel_main(VertexOutput input) : SV_Target {
     float motion_speed = motion_arrow_params.z;
     float foe_weight = motion_arrow_params.w;
 
+    float2 sample_uv = uv;
+    if (cur_cam_up_warp.w > 0.5) {
+        float2 ndc_cur = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        float3 cur_ray = normalize(
+            cur_cam_right_tanx.xyz * (ndc_cur.x * cur_cam_right_tanx.w)
+            + cur_cam_up_warp.xyz * (ndc_cur.y * cur_cam_pos_tany.w)
+            + cur_cam_fwd_unused.xyz);
+        float approx_z = scene_depth_texture.SampleLevel(linear_clamp_sampler, uv, 0);
+        float3 p_world = cur_cam_pos_tany.xyz + cur_ray * clamp(approx_z, 0.25, 36.0);
+        float3 rel = p_world - pub_cam_pos_rcptany.xyz;
+        float pz = dot(rel, pub_cam_fwd_unused.xyz);
+        if (pz > 0.05) {
+            float inv_pz = rcp(pz);
+            float2 uv1 = saturate(float2(
+                dot(rel, pub_cam_right_rcptanx.xyz) * inv_pz * pub_cam_right_rcptanx.w * 0.5 + 0.5,
+                0.5 - dot(rel, pub_cam_up_unused.xyz) * inv_pz * pub_cam_pos_rcptany.w * 0.5));
+            float refined_z = scene_depth_texture.SampleLevel(linear_clamp_sampler, uv1, 0);
+            float3 p_world2 = cur_cam_pos_tany.xyz + cur_ray * clamp(refined_z, 0.25, 36.0);
+            float3 rel2 = p_world2 - pub_cam_pos_rcptany.xyz;
+            float pz2 = dot(rel2, pub_cam_fwd_unused.xyz);
+            if (pz2 > 0.05) {
+                float inv_pz2 = rcp(pz2);
+                sample_uv = saturate(float2(
+                    dot(rel2, pub_cam_right_rcptanx.xyz) * inv_pz2 * pub_cam_right_rcptanx.w * 0.5 + 0.5,
+                    0.5 - dot(rel2, pub_cam_up_unused.xyz) * inv_pz2 * pub_cam_pos_rcptany.w * 0.5));
+            }
+        }
+    }
+
     bool blur_enabled = visual_flags.x > 0.5;
-    float3 linear_scene = scene_color_texture.SampleLevel(linear_clamp_sampler, uv, 0).rgb;
+    float3 linear_scene = scene_color_texture.SampleLevel(linear_clamp_sampler, sample_uv, 0).rgb;
     if (blur_enabled && motion_speed > 0.10) {
-        float2 ndc_px = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        float2 ndc_px = float2(sample_uv.x * 2.0 - 1.0, 1.0 - sample_uv.y * 2.0);
         float rot_align = dot(ndc_px, lead_dir);
-        float radial_dist = length(uv - 0.5);
+        float radial_dist = length(sample_uv - 0.5);
         float rot_blur = smoothstep(0.45, -0.35, rot_align);
         float foe_blur = smoothstep(0.12, 0.55, radial_dist);
         float blur_weight = lerp(rot_blur, foe_blur, foe_weight) * saturate((motion_speed - 0.10) * 1.80);
         if (blur_weight > 0.02) {
-            float center_depth = scene_depth_texture.SampleLevel(linear_clamp_sampler, uv, 0);
+            float center_depth = scene_depth_texture.SampleLevel(linear_clamp_sampler, sample_uv, 0);
             float2 blur_axis = (foe_weight > 0.5)
-                ? normalize((uv - 0.5) + float2(1e-4, 1e-4))
+                ? normalize((sample_uv - 0.5) + float2(1e-4, 1e-4))
                 : float2(lead_dir.x, -lead_dir.y);
             float2 blur_step = blur_axis * (blur_weight * 0.0036);
             float jitter = frac(52.9829189 * frac(dot(pixel_pos, float2(0.06711056, 0.00583715)))) - 0.5;
@@ -254,7 +291,7 @@ float4 pixel_main(VertexOutput input) : SV_Target {
             for (int tap = -6; tap <= 6; ++tap) {
                 if (tap == 0) continue;
                 float t = (float)tap + jitter * 0.85;
-                float2 tap_uv = saturate(uv + blur_step * t);
+                float2 tap_uv = saturate(sample_uv + blur_step * t);
                 float tap_depth = scene_depth_texture.SampleLevel(linear_clamp_sampler, tap_uv, 0);
                 float rel_d = abs(tap_depth - center_depth) / max(min(tap_depth, center_depth), 0.35);
                 float depth_w = exp(-rel_d * 10.0);

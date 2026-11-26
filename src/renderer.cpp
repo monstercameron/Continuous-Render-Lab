@@ -43,6 +43,14 @@ struct PresentConstantsData {
     float motion_arrow_params[4];
     std::uint32_t tile_grid_params[4];
     float visual_flags[4];
+    float cur_cam_pos_tany[4];
+    float cur_cam_right_tanx[4];
+    float cur_cam_up_warp[4];
+    float cur_cam_fwd_unused[4];
+    float pub_cam_pos_rcptany[4];
+    float pub_cam_right_rcptanx[4];
+    float pub_cam_up_unused[4];
+    float pub_cam_fwd_unused[4];
 };
 
 struct HudConstantsData {
@@ -55,7 +63,7 @@ struct HudConstantsData {
 };
 
 static_assert(sizeof(TileUarchConstantsData) <= 512);
-static_assert(sizeof(PresentConstantsData) <= 256);
+static_assert(sizeof(PresentConstantsData) <= 512);
 static_assert(sizeof(HudConstantsData) <= 2560);
 
 void check(HRESULT result, const char* operation) {
@@ -143,7 +151,8 @@ Renderer::OsHandle::~OsHandle() {
 }
 
 Renderer::Renderer(HWND window)
-    : fence_event_(CreateEventW(nullptr, FALSE, FALSE, nullptr), "Create D3D12 fence event") {
+    : fence_event_(CreateEventW(nullptr, FALSE, FALSE, nullptr), "Create D3D12 fence event"),
+      paint_fence_event_(CreateEventW(nullptr, FALSE, FALSE, nullptr), "Create D3D12 paint fence event") {
     UINT dxgi_flags = 0;
 #if defined(_DEBUG)
     ComPtr<ID3D12Debug> debug_controller;
@@ -185,6 +194,11 @@ Renderer::Renderer(HWND window)
         check(device_->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&command_queue_)), "CreateCommandQueue");
     }
 
+    D3D12_COMMAND_QUEUE_DESC paint_queue_desc{};
+    paint_queue_desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    paint_queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+    check(device_->CreateCommandQueue(&paint_queue_desc, IID_PPV_ARGS(&paint_queue_)), "Create paint compute queue");
+
     RECT client_rect{};
     GetClientRect(window, &client_rect);
     viewport_width_ = std::max<UINT>(160u, static_cast<UINT>(client_rect.right - client_rect.left));
@@ -225,7 +239,7 @@ Renderer::Renderer(HWND window)
     rtv_descriptor_stride_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
     D3D12_DESCRIPTOR_HEAP_DESC compute_heap_desc{};
-    compute_heap_desc.NumDescriptors = cache_slot_count * compute_descriptors_per_slot;
+    compute_heap_desc.NumDescriptors = cache_slot_count * cache_slot_count * compute_descriptors_per_slot;
     compute_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     compute_heap_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     check(device_->CreateDescriptorHeap(&compute_heap_desc, IID_PPV_ARGS(&compute_heap_)), "Create compute descriptor heap");
@@ -247,6 +261,15 @@ Renderer::Renderer(HWND window)
         "Create command list");
     check(command_list_->Close(), "Close initial command list");
     check(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_)), "Create D3D12 fence");
+
+    check(
+        device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(&paint_allocator_)),
+        "Create paint compute allocator");
+    check(
+        device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, paint_allocator_.Get(), nullptr, IID_PPV_ARGS(&paint_cmd_list_)),
+        "Create paint compute command list");
+    check(paint_cmd_list_->Close(), "Close initial paint command list");
+    check(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&paint_fence_)), "Create paint fence");
 
     create_pipelines();
     create_constant_buffers();
@@ -296,7 +319,7 @@ void Renderer::create_pipelines() {
 
     D3D12_DESCRIPTOR_RANGE compute_ranges[2] = {srv_range, uav_range};
 
-    D3D12_ROOT_PARAMETER compute_params[2]{};
+    D3D12_ROOT_PARAMETER compute_params[3]{};
     compute_params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     compute_params[0].Descriptor.ShaderRegister = 0;
     compute_params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -304,6 +327,10 @@ void Renderer::create_pipelines() {
     compute_params[1].DescriptorTable.NumDescriptorRanges = 2;
     compute_params[1].DescriptorTable.pDescriptorRanges = compute_ranges;
     compute_params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    compute_params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    compute_params[2].Constants.ShaderRegister = 1;
+    compute_params[2].Constants.Num32BitValues = 2;
+    compute_params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_STATIC_SAMPLER_DESC linear_sampler{};
     linear_sampler.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
@@ -326,7 +353,7 @@ void Renderer::create_pipelines() {
     D3D12_STATIC_SAMPLER_DESC compute_samplers[2] = {linear_sampler, aniso_sampler};
 
     D3D12_ROOT_SIGNATURE_DESC compute_rs_desc{};
-    compute_rs_desc.NumParameters = 2;
+    compute_rs_desc.NumParameters = 3;
     compute_rs_desc.pParameters = compute_params;
     compute_rs_desc.NumStaticSamplers = 2;
     compute_rs_desc.pStaticSamplers = compute_samplers;
@@ -411,6 +438,12 @@ void Renderer::create_constant_buffers() {
         "Create tile constant buffer");
     check(tile_constant_buffer_->Map(0, nullptr, reinterpret_cast<void**>(&mapped_tile_constants_)), "Map tile constant buffer");
 
+    const D3D12_RESOURCE_DESC paint_cb_desc = buffer_desc(tile_constant_stride);
+    check(
+        device_->CreateCommittedResource(&upload_props, D3D12_HEAP_FLAG_NONE, &paint_cb_desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&paint_constant_buffer_)),
+        "Create paint constant buffer");
+    check(paint_constant_buffer_->Map(0, nullptr, reinterpret_cast<void**>(&mapped_paint_constants_)), "Map paint constant buffer");
+
     const D3D12_RESOURCE_DESC present_cb_desc = buffer_desc(present_constant_stride * swap_chain_buffer_count);
     check(
         device_->CreateCommittedResource(&upload_props, D3D12_HEAP_FLAG_NONE, &present_cb_desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&present_constant_buffer_)),
@@ -467,6 +500,12 @@ void Renderer::create_tile_uarch_buffers() {
         device_->CreateCommittedResource(&readback_props, D3D12_HEAP_FLAG_NONE, &rb_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&tile_stats_readback_)),
         "Create tile stats readback");
     check(tile_stats_readback_->Map(0, nullptr, reinterpret_cast<void**>(const_cast<std::uint32_t**>(&mapped_tile_stats_))), "Map tile stats readback");
+
+    const D3D12_RESOURCE_DESC paint_rb_desc = buffer_desc(indirect_bytes);
+    check(
+        device_->CreateCommittedResource(&readback_props, D3D12_HEAP_FLAG_NONE, &paint_rb_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&paint_stats_readback_)),
+        "Create paint stats readback");
+    check(paint_stats_readback_->Map(0, nullptr, reinterpret_cast<void**>(const_cast<std::uint32_t**>(&mapped_paint_stats_))), "Map paint stats readback");
 }
 
 void Renderer::create_pbr_textures() {
@@ -805,6 +844,21 @@ void Renderer::create_timestamp_resources() {
         device_->CreateCommittedResource(&readback_props, D3D12_HEAP_FLAG_NONE, &rb_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&timestamp_readback_)),
         "Create timestamp readback");
     check(timestamp_readback_->Map(0, nullptr, reinterpret_cast<void**>(const_cast<std::uint64_t**>(&mapped_timestamps_))), "Map timestamp readback");
+
+    if (paint_queue_ && SUCCEEDED(paint_queue_->GetTimestampFrequency(&paint_timestamp_frequency_)) && paint_timestamp_frequency_ > 0) {
+        D3D12_QUERY_HEAP_DESC paint_heap_desc{};
+        paint_heap_desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+        paint_heap_desc.Count = paint_timestamps_count;
+        if (SUCCEEDED(device_->CreateQueryHeap(&paint_heap_desc, IID_PPV_ARGS(&paint_timestamp_heap_)))) {
+            const D3D12_RESOURCE_DESC p_rb_desc = buffer_desc(static_cast<std::uint64_t>(paint_timestamps_count) * sizeof(std::uint64_t));
+            check(
+                device_->CreateCommittedResource(&readback_props, D3D12_HEAP_FLAG_NONE, &p_rb_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&paint_timestamp_readback_)),
+                "Create paint timestamp readback");
+            check(paint_timestamp_readback_->Map(0, nullptr, reinterpret_cast<void**>(const_cast<std::uint64_t**>(&mapped_paint_timestamps_))), "Map paint timestamp readback");
+        } else {
+            paint_timestamp_frequency_ = 0;
+        }
+    }
 }
 
 void Renderer::create_swap_chain_targets() {
@@ -832,7 +886,7 @@ void Renderer::create_cache_targets() {
         desc.Format = format;
         desc.SampleDesc.Count = 1;
         desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
         ComPtr<ID3D12Resource> resource;
         check(
             device_->CreateCommittedResource(&default_props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource)),
@@ -900,45 +954,47 @@ void Renderer::create_cache_targets() {
     };
 
     for (UINT write_slot = 0; write_slot < cache_slot_count; ++write_slot) {
-        const UINT read_slot = 1u - write_slot;
-        D3D12_CPU_DESCRIPTOR_HANDLE h = compute_heap_->GetCPUDescriptorHandleForHeapStart();
-        h.ptr += static_cast<SIZE_T>(write_slot * compute_descriptors_per_slot) * srv_descriptor_stride_;
+        for (UINT read_slot = 0; read_slot < cache_slot_count; ++read_slot) {
+            const UINT table_index = write_slot * cache_slot_count + read_slot;
+            D3D12_CPU_DESCRIPTOR_HANDLE h = compute_heap_->GetCPUDescriptorHandleForHeapStart();
+            h.ptr += static_cast<SIZE_T>(table_index * compute_descriptors_per_slot) * srv_descriptor_stride_;
 
-        create_tex_srv(cache_slots_[read_slot].color_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
-        h.ptr += srv_descriptor_stride_;
-        create_tex_srv(cache_slots_[read_slot].depth_target.Get(), DXGI_FORMAT_R32_FLOAT, h);
-        h.ptr += srv_descriptor_stride_;
-        create_tex_srv(cache_slots_[read_slot].vis_target.Get(), DXGI_FORMAT_R32_UINT, h);
-        h.ptr += srv_descriptor_stride_;
-        create_tex_srv(cache_slots_[read_slot].tile_dir_target.Get(), DXGI_FORMAT_R32G32_UINT, h);
-        h.ptr += srv_descriptor_stride_;
-        create_tex_array_srv(pbr_albedo_array_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, 10u, 4u, h);
-        h.ptr += srv_descriptor_stride_;
-        create_tex_array_srv(pbr_normal_rough_array_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, 10u, 4u, h);
-        h.ptr += srv_descriptor_stride_;
-        create_tex_srv(cache_slots_[read_slot].static_base_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
-        h.ptr += srv_descriptor_stride_;
-        create_tex_srv(cache_slots_[read_slot].static_nrm_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
-        h.ptr += srv_descriptor_stride_;
+            create_tex_srv(cache_slots_[read_slot].color_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_srv(cache_slots_[read_slot].depth_target.Get(), DXGI_FORMAT_R32_FLOAT, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_srv(cache_slots_[read_slot].vis_target.Get(), DXGI_FORMAT_R32_UINT, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_srv(cache_slots_[read_slot].tile_dir_target.Get(), DXGI_FORMAT_R32G32_UINT, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_array_srv(pbr_albedo_array_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, 10u, 4u, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_array_srv(pbr_normal_rough_array_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, 10u, 4u, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_srv(cache_slots_[read_slot].static_base_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_srv(cache_slots_[read_slot].static_nrm_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
+            h.ptr += srv_descriptor_stride_;
 
-        create_tex_uav(cache_slots_[write_slot].color_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
-        h.ptr += srv_descriptor_stride_;
-        create_tex_uav(cache_slots_[write_slot].depth_target.Get(), DXGI_FORMAT_R32_FLOAT, h);
-        h.ptr += srv_descriptor_stride_;
-        create_tex_uav(cache_slots_[write_slot].vis_target.Get(), DXGI_FORMAT_R32_UINT, h);
-        h.ptr += srv_descriptor_stride_;
-        create_tex_uav(cache_slots_[write_slot].tile_dir_target.Get(), DXGI_FORMAT_R32G32_UINT, h);
-        h.ptr += srv_descriptor_stride_;
+            create_tex_uav(cache_slots_[write_slot].color_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_uav(cache_slots_[write_slot].depth_target.Get(), DXGI_FORMAT_R32_FLOAT, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_uav(cache_slots_[write_slot].vis_target.Get(), DXGI_FORMAT_R32_UINT, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_uav(cache_slots_[write_slot].tile_dir_target.Get(), DXGI_FORMAT_R32G32_UINT, h);
+            h.ptr += srv_descriptor_stride_;
 
-        create_structured_uav(tile_job_queue_uav_.Get(), max_tile_capacity, h);
-        h.ptr += srv_descriptor_stride_;
-        create_structured_uav(tile_candidate_meta_uav_.Get(), max_tile_capacity, h);
-        h.ptr += srv_descriptor_stride_;
-        create_raw_uav(tile_indirect_args_uav_.Get(), indirect_u32_count, h);
-        h.ptr += srv_descriptor_stride_;
-        create_tex_uav(cache_slots_[write_slot].static_base_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
-        h.ptr += srv_descriptor_stride_;
-        create_tex_uav(cache_slots_[write_slot].static_nrm_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
+            create_structured_uav(tile_job_queue_uav_.Get(), max_tile_capacity, h);
+            h.ptr += srv_descriptor_stride_;
+            create_structured_uav(tile_candidate_meta_uav_.Get(), max_tile_capacity, h);
+            h.ptr += srv_descriptor_stride_;
+            create_raw_uav(tile_indirect_args_uav_.Get(), indirect_u32_count, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_uav(cache_slots_[write_slot].static_base_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_uav(cache_slots_[write_slot].static_nrm_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
+        }
     }
 
     for (UINT slot = 0; slot < cache_slot_count; ++slot) {
@@ -960,6 +1016,14 @@ void Renderer::create_cache_targets() {
         "Create capture readback buffer");
 
     has_valid_cache_ = false;
+    has_published_slot_ = false;
+    paint_in_flight_ = false;
+    paint_slice_active_ = false;
+    paint_slice_first_chunk_ = false;
+    has_async_paint_metrics_ = false;
+    published_slot_ = 0;
+    last_presented_slot_ = 0;
+    slot_present_fence_values_.fill(0);
 }
 
 void Renderer::transition_resource(
@@ -995,7 +1059,34 @@ void Renderer::wait_for_fence(std::uint64_t value) {
     }
 }
 
+void Renderer::wait_for_paint_fence(std::uint64_t value) {
+    if (value == 0 || !paint_fence_ || paint_fence_->GetCompletedValue() >= value) {
+        return;
+    }
+    check(paint_fence_->SetEventOnCompletion(value, paint_fence_event_.get()), "SetEventOnCompletion paint");
+    const DWORD wait_res = WaitForSingleObject(paint_fence_event_.get(), gpu_wait_timeout_ms);
+    if (wait_res != WAIT_OBJECT_0) {
+        const HRESULT removed = device_->GetDeviceRemovedReason();
+        if (FAILED(removed)) {
+            check(removed, "D3D12 device removed during paint wait");
+        }
+        throw std::runtime_error("Timed out waiting for D3D12 paint fence");
+    }
+}
+
+void Renderer::flush_paint_queue() {
+    if (!paint_queue_ || !paint_fence_) {
+        paint_in_flight_ = false;
+        return;
+    }
+    const std::uint64_t value = next_paint_fence_value_++;
+    check(paint_queue_->Signal(paint_fence_.Get(), value), "Signal paint flush fence");
+    wait_for_paint_fence(value);
+    paint_in_flight_ = false;
+}
+
 void Renderer::flush() {
+    flush_paint_queue();
     if (!command_queue_ || !fence_) {
         return;
     }
@@ -1006,6 +1097,7 @@ void Renderer::flush() {
 
 void Renderer::invalidate_cache() {
     has_valid_cache_ = false;
+    has_published_slot_ = false;
 }
 
 void Renderer::resize(UINT width, UINT height) {
@@ -1072,7 +1164,121 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     has_acquired_slot_ = false;
 
     FrameExecutionResult result{};
-    if (buffer_has_data_[buffer_index]) {
+    const bool async_mode = config.async_present_enabled && paint_queue_ != nullptr;
+
+    auto read_paint_ts_delta = [&](UINT a_idx, UINT b_idx) -> std::int64_t {
+        if (paint_timestamp_frequency_ == 0 || !mapped_paint_timestamps_) {
+            return 0;
+        }
+        const std::uint64_t a = mapped_paint_timestamps_[a_idx];
+        const std::uint64_t b = mapped_paint_timestamps_[b_idx];
+        if (b <= a) {
+            return 0;
+        }
+        return static_cast<std::int64_t>(((b - a) * 1000000ULL) / paint_timestamp_frequency_);
+    };
+
+    auto update_paint_cost_ewma = [&](std::int64_t exec_us, std::uint32_t shaded_tiles) {
+        if (exec_us > 0 && shaded_tiles > 0u) {
+            const double sample = static_cast<double>(exec_us) / static_cast<double>(shaded_tiles);
+            if (paint_us_per_tile_ewma_ <= 0.0) {
+                paint_us_per_tile_ewma_ = sample;
+            } else {
+                const double alpha = (sample > paint_us_per_tile_ewma_) ? 0.45 : 0.15;
+                paint_us_per_tile_ewma_ = paint_us_per_tile_ewma_ * (1.0 - alpha) + sample * alpha;
+            }
+        }
+    };
+
+    auto harvest_paint_metrics = [&](std::int64_t override_f, std::int64_t override_q, std::int64_t override_e) {
+        if (override_f >= 0) {
+            last_async_feeder_us_ = override_f;
+            last_async_queue_us_ = override_q;
+            last_async_execute_us_ = override_e;
+        } else {
+            last_async_feeder_us_ = read_paint_ts_delta(0u, 1u);
+            last_async_queue_us_ = read_paint_ts_delta(1u, 2u);
+            last_async_execute_us_ = read_paint_ts_delta(2u, 3u);
+        }
+        if (mapped_paint_stats_) {
+            const std::uint32_t* st = mapped_paint_stats_;
+            last_async_tile_metrics_.total_tiles = st[3];
+            last_async_tile_metrics_.cached_tiles = st[4];
+            last_async_tile_metrics_.shaded_tiles = st[5];
+            last_async_tile_metrics_.coarse_tiles = st[6];
+            last_async_tile_metrics_.starved_trailing_tiles = st[7];
+            last_async_tile_metrics_.evicted_deferred_tiles = st[8];
+            last_async_tile_metrics_.dirty_pixel_count = st[9];
+            last_async_tile_metrics_.shaded_pixel_count = st[10];
+            last_async_tile_metrics_.leading_edge_admitted = st[11];
+            last_async_tile_metrics_.light_invalidated_tiles = st[14];
+            last_async_tile_metrics_.mean_cache_age_x100 = (st[4] > 0u)
+                ? static_cast<std::uint32_t>((static_cast<std::uint64_t>(st[12]) * 100ULL) / static_cast<std::uint64_t>(st[4]))
+                : 0u;
+            update_paint_cost_ewma(last_async_execute_us_, last_async_tile_metrics_.shaded_tiles);
+        }
+        has_async_paint_metrics_ = true;
+    };
+
+    if (async_mode != was_async_mode_) {
+        flush();
+        was_async_mode_ = async_mode;
+        has_published_slot_ = false;
+        has_valid_cache_ = false;
+        paint_in_flight_ = false;
+        paint_slice_active_ = false;
+        paint_slice_first_chunk_ = false;
+        has_async_paint_metrics_ = false;
+        for (UINT i = 0; i < swap_chain_buffer_count; ++i) {
+            buffer_has_data_[i] = false;
+        }
+    }
+
+    if (async_mode) {
+        if (paint_in_flight_ && paint_fence_->GetCompletedValue() >= inflight_paint_fence_value_) {
+            paint_in_flight_ = false;
+            if (paint_slice_active_) {
+                if (paint_slice_first_chunk_) {
+                    paint_total_tiles_ = mapped_paint_stats_ ? mapped_paint_stats_[0] : 0u;
+                    paint_feeder_accum_us_ = read_paint_ts_delta(0u, 1u);
+                    paint_queue_accum_us_ = read_paint_ts_delta(1u, 2u);
+                    paint_exec_accum_us_ = read_paint_ts_delta(2u, 3u);
+                } else {
+                    paint_exec_accum_us_ += read_paint_ts_delta(2u, 3u);
+                }
+                if (paint_next_tile_ >= paint_total_tiles_) {
+                    paint_slice_active_ = false;
+                    paint_slice_first_chunk_ = false;
+                    published_slot_ = paint_write_slot_;
+                    published_camera_ = inflight_paint_camera_;
+                    has_published_slot_ = true;
+                    has_valid_cache_ = true;
+                    result.paint_completed = true;
+                    harvest_paint_metrics(paint_feeder_accum_us_, paint_queue_accum_us_, paint_exec_accum_us_);
+                }
+            } else {
+                published_slot_ = paint_write_slot_;
+                published_camera_ = inflight_paint_camera_;
+                has_published_slot_ = true;
+                has_valid_cache_ = true;
+                result.paint_completed = true;
+                harvest_paint_metrics(-1, -1, -1);
+            }
+        }
+        if (has_async_paint_metrics_) {
+            result.has_completed_metrics = true;
+            result.feeder_gpu_us = last_async_feeder_us_;
+            result.queue_gpu_us = last_async_queue_us_;
+            result.execute_gpu_us = last_async_execute_us_;
+            result.tile_metrics = last_async_tile_metrics_;
+        }
+        if (buffer_has_data_[buffer_index] && timestamp_frequency_ > 0 && mapped_timestamps_) {
+            const std::uint64_t* ts = mapped_timestamps_ + static_cast<std::size_t>(buffer_index) * timestamps_per_frame;
+            result.present_gpu_us = (ts[4] > ts[3])
+                ? static_cast<std::int64_t>(((ts[4] - ts[3]) * 1000000ULL) / timestamp_frequency_)
+                : 0;
+        }
+    } else if (buffer_has_data_[buffer_index]) {
         result.has_completed_metrics = true;
         if (timestamp_frequency_ > 0 && mapped_timestamps_) {
             const std::uint64_t* ts = mapped_timestamps_ + static_cast<std::size_t>(buffer_index) * timestamps_per_frame;
@@ -1118,7 +1324,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
 
     const float aspect = static_cast<float>(viewport_width_) / static_cast<float>(viewport_height_);
     const CameraBasis& cam = config.snapshot.camera;
-    const CameraBasis& prev_cam = config.snapshot.previous_camera;
+    const CameraBasis& prev_cam = (async_mode && has_published_slot_) ? published_camera_ : config.snapshot.previous_camera;
     const float tan_x = cam.tan_half_fov_y * aspect;
     const float prev_tan_x = prev_cam.tan_half_fov_y * aspect;
 
@@ -1208,6 +1414,328 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
 
     std::memcpy(mapped_tile_constants_ + static_cast<std::size_t>(buffer_index) * tile_constant_stride, &tile_cb, sizeof(tile_cb));
 
+    const std::uint64_t indirect_bytes = static_cast<std::uint64_t>(indirect_u32_count) * sizeof(std::uint32_t);
+    UINT present_slot = active_write_slot_;
+
+    if (async_mode) {
+        if (!paint_in_flight_) {
+            if (paint_slice_active_) {
+                const UINT remaining = (paint_total_tiles_ > paint_next_tile_) ? (paint_total_tiles_ - paint_next_tile_) : 0u;
+                const UINT this_count = std::min(paint_chunk_tiles_, remaining);
+                const bool is_final = (paint_next_tile_ + this_count) >= paint_total_tiles_;
+
+                check(paint_allocator_->Reset(), "Reset paint slice allocator");
+                check(paint_cmd_list_->Reset(paint_allocator_.Get(), nullptr), "Reset paint slice cmdlist");
+
+                ID3D12Resource* write_res[6] = {
+                    cache_slots_[paint_write_slot_].color_target.Get(),
+                    cache_slots_[paint_write_slot_].depth_target.Get(),
+                    cache_slots_[paint_write_slot_].vis_target.Get(),
+                    cache_slots_[paint_write_slot_].tile_dir_target.Get(),
+                    cache_slots_[paint_write_slot_].static_base_target.Get(),
+                    cache_slots_[paint_write_slot_].static_nrm_target.Get(),
+                };
+                D3D12_RESOURCE_BARRIER beg_b[7]{};
+                for (int r = 0; r < 6; ++r) {
+                    beg_b[r].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    beg_b[r].Transition.pResource = write_res[r];
+                    beg_b[r].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+                    beg_b[r].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                    beg_b[r].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                }
+                beg_b[6].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                beg_b[6].Transition.pResource = tile_indirect_args_uav_.Get();
+                beg_b[6].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+                beg_b[6].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                beg_b[6].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                paint_cmd_list_->ResourceBarrier(7, beg_b);
+
+                if (paint_timestamp_frequency_ > 0 && paint_timestamp_heap_) {
+                    paint_cmd_list_->EndQuery(paint_timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2u);
+                }
+
+                ID3D12DescriptorHeap* p_heaps[] = {compute_heap_.Get()};
+                paint_cmd_list_->SetDescriptorHeaps(1, p_heaps);
+                paint_cmd_list_->SetComputeRootSignature(tile_root_signature_.Get());
+                paint_cmd_list_->SetComputeRootConstantBufferView(0, paint_constant_buffer_->GetGPUVirtualAddress());
+                const UINT table_index = paint_write_slot_ * cache_slot_count + paint_read_slot_;
+                D3D12_GPU_DESCRIPTOR_HANDLE p_handle = compute_heap_->GetGPUDescriptorHandleForHeapStart();
+                p_handle.ptr += static_cast<UINT64>(table_index * compute_descriptors_per_slot) * srv_descriptor_stride_;
+                paint_cmd_list_->SetComputeRootDescriptorTable(1, p_handle);
+                const std::uint32_t slice_consts[2] = {paint_next_tile_, 1u};
+                paint_cmd_list_->SetComputeRoot32BitConstants(2, 2, slice_consts, 0);
+
+                paint_cmd_list_->SetPipelineState(tile_execute_pipeline_.Get());
+                if (this_count > 0u) {
+                    paint_cmd_list_->Dispatch(this_count, 1u, 1u);
+                }
+                D3D12_RESOURCE_BARRIER p_uav_b{};
+                p_uav_b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                p_uav_b.UAV.pResource = nullptr;
+                paint_cmd_list_->ResourceBarrier(1, &p_uav_b);
+
+                if (paint_timestamp_frequency_ > 0 && paint_timestamp_heap_) {
+                    paint_cmd_list_->EndQuery(paint_timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 3u);
+                    paint_cmd_list_->ResolveQueryData(
+                        paint_timestamp_heap_.Get(),
+                        D3D12_QUERY_TYPE_TIMESTAMP,
+                        2u,
+                        2u,
+                        paint_timestamp_readback_.Get(),
+                        2u * sizeof(std::uint64_t));
+                }
+
+                D3D12_RESOURCE_STATES ind_after = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                if (is_final) {
+                    D3D12_RESOURCE_BARRIER to_src{};
+                    to_src.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    to_src.Transition.pResource = tile_indirect_args_uav_.Get();
+                    to_src.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                    to_src.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                    to_src.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                    paint_cmd_list_->ResourceBarrier(1, &to_src);
+                    paint_cmd_list_->CopyBufferRegion(paint_stats_readback_.Get(), 0, tile_indirect_args_uav_.Get(), 0, indirect_bytes);
+                    ind_after = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                }
+
+                D3D12_RESOURCE_BARRIER end_b[7]{};
+                for (int r = 0; r < 6; ++r) {
+                    end_b[r].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    end_b[r].Transition.pResource = write_res[r];
+                    end_b[r].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                    end_b[r].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+                    end_b[r].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                }
+                end_b[6].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                end_b[6].Transition.pResource = tile_indirect_args_uav_.Get();
+                end_b[6].Transition.StateBefore = ind_after;
+                end_b[6].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+                end_b[6].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                paint_cmd_list_->ResourceBarrier(7, end_b);
+
+                check(paint_cmd_list_->Close(), "Close paint slice cmdlist");
+                ID3D12CommandList* p_lists[] = {paint_cmd_list_.Get()};
+                paint_queue_->ExecuteCommandLists(1, p_lists);
+                inflight_paint_fence_value_ = next_paint_fence_value_++;
+                check(paint_queue_->Signal(paint_fence_.Get(), inflight_paint_fence_value_), "Signal paint slice fence");
+                paint_in_flight_ = true;
+                paint_slice_first_chunk_ = false;
+                paint_next_tile_ += this_count;
+                result.async_reused_present = true;
+            } else {
+                UINT next_write = 0u;
+                for (UINT cand = 0u; cand < cache_slot_count; ++cand) {
+                    if ((!has_published_slot_ || cand != published_slot_) && (!has_published_slot_ || cand != last_presented_slot_)) {
+                        next_write = cand;
+                        break;
+                    }
+                }
+                const UINT next_read = has_published_slot_ ? published_slot_ : ((next_write + 1u) % cache_slot_count);
+                std::memcpy(mapped_paint_constants_, &tile_cb, sizeof(tile_cb));
+
+                const double est_exec_us = static_cast<double>(effective_budget) * paint_us_per_tile_ewma_;
+                UINT slice_chunk = effective_budget;
+                bool use_slicing = false;
+                if (has_published_slot_ && paint_us_per_tile_ewma_ > 0.0 && est_exec_us > 2800.0) {
+                    slice_chunk = std::clamp(
+                        static_cast<UINT>(2400.0 / paint_us_per_tile_ewma_),
+                        64u,
+                        effective_budget);
+                    use_slicing = (slice_chunk < effective_budget);
+                }
+
+                check(paint_allocator_->Reset(), "Reset paint compute allocator");
+                check(paint_cmd_list_->Reset(paint_allocator_.Get(), nullptr), "Reset paint compute cmdlist");
+
+                ID3D12Resource* write_res[6] = {
+                    cache_slots_[next_write].color_target.Get(),
+                    cache_slots_[next_write].depth_target.Get(),
+                    cache_slots_[next_write].vis_target.Get(),
+                    cache_slots_[next_write].tile_dir_target.Get(),
+                    cache_slots_[next_write].static_base_target.Get(),
+                    cache_slots_[next_write].static_nrm_target.Get(),
+                };
+                D3D12_RESOURCE_BARRIER beg_b[7]{};
+                for (int r = 0; r < 6; ++r) {
+                    beg_b[r].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    beg_b[r].Transition.pResource = write_res[r];
+                    beg_b[r].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+                    beg_b[r].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                    beg_b[r].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                }
+                beg_b[6].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                beg_b[6].Transition.pResource = tile_indirect_args_uav_.Get();
+                beg_b[6].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+                beg_b[6].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+                beg_b[6].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                paint_cmd_list_->ResourceBarrier(7, beg_b);
+
+                paint_cmd_list_->CopyBufferRegion(tile_indirect_args_uav_.Get(), 0, tile_indirect_args_init_upload_.Get(), 0, indirect_bytes);
+                D3D12_RESOURCE_BARRIER ind_to_uav{};
+                ind_to_uav.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                ind_to_uav.Transition.pResource = tile_indirect_args_uav_.Get();
+                ind_to_uav.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+                ind_to_uav.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                ind_to_uav.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                paint_cmd_list_->ResourceBarrier(1, &ind_to_uav);
+
+                if (paint_timestamp_frequency_ > 0 && paint_timestamp_heap_) {
+                    paint_cmd_list_->EndQuery(paint_timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0u);
+                }
+
+                ID3D12DescriptorHeap* p_heaps[] = {compute_heap_.Get()};
+                paint_cmd_list_->SetDescriptorHeaps(1, p_heaps);
+                paint_cmd_list_->SetComputeRootSignature(tile_root_signature_.Get());
+                paint_cmd_list_->SetComputeRootConstantBufferView(0, paint_constant_buffer_->GetGPUVirtualAddress());
+                const UINT table_index = next_write * cache_slot_count + next_read;
+                D3D12_GPU_DESCRIPTOR_HANDLE p_handle = compute_heap_->GetGPUDescriptorHandleForHeapStart();
+                p_handle.ptr += static_cast<UINT64>(table_index * compute_descriptors_per_slot) * srv_descriptor_stride_;
+                paint_cmd_list_->SetComputeRootDescriptorTable(1, p_handle);
+
+                paint_cmd_list_->SetPipelineState(feeder_score_pipeline_.Get());
+                paint_cmd_list_->Dispatch(tiles_x, tiles_y, 1u);
+
+                D3D12_RESOURCE_BARRIER p_uav_b{};
+                p_uav_b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                p_uav_b.UAV.pResource = nullptr;
+                paint_cmd_list_->ResourceBarrier(1, &p_uav_b);
+
+                if (paint_timestamp_frequency_ > 0 && paint_timestamp_heap_) {
+                    paint_cmd_list_->EndQuery(paint_timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1u);
+                }
+
+                paint_cmd_list_->SetPipelineState(queue_admit_pipeline_.Get());
+                paint_cmd_list_->Dispatch((morton_limit + 255u) / 256u, 1u, 1u);
+                paint_cmd_list_->ResourceBarrier(1, &p_uav_b);
+
+                if (paint_timestamp_frequency_ > 0 && paint_timestamp_heap_) {
+                    paint_cmd_list_->EndQuery(paint_timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2u);
+                }
+
+                if (use_slicing) {
+                    const std::uint32_t slice_consts[2] = {0u, 1u};
+                    paint_cmd_list_->SetComputeRoot32BitConstants(2, 2, slice_consts, 0);
+                    paint_cmd_list_->SetPipelineState(tile_execute_pipeline_.Get());
+                    paint_cmd_list_->Dispatch(slice_chunk, 1u, 1u);
+                    paint_cmd_list_->ResourceBarrier(1, &p_uav_b);
+                } else {
+                    D3D12_RESOURCE_BARRIER copy_ind[2]{};
+                    copy_ind[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    copy_ind[0].Transition.pResource = tile_indirect_args_uav_.Get();
+                    copy_ind[0].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                    copy_ind[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                    copy_ind[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                    copy_ind[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    copy_ind[1].Transition.pResource = tile_dispatch_args_buffer_.Get();
+                    copy_ind[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+                    copy_ind[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+                    copy_ind[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                    paint_cmd_list_->ResourceBarrier(2, copy_ind);
+                    paint_cmd_list_->CopyBufferRegion(tile_dispatch_args_buffer_.Get(), 0, tile_indirect_args_uav_.Get(), 0, sizeof(D3D12_DISPATCH_ARGUMENTS));
+                    copy_ind[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                    copy_ind[0].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                    copy_ind[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+                    copy_ind[1].Transition.StateAfter = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+                    paint_cmd_list_->ResourceBarrier(2, copy_ind);
+
+                    const std::uint32_t zero_consts[2] = {0u, 0u};
+                    paint_cmd_list_->SetComputeRoot32BitConstants(2, 2, zero_consts, 0);
+                    paint_cmd_list_->SetPipelineState(tile_execute_pipeline_.Get());
+                    paint_cmd_list_->ExecuteIndirect(dispatch_command_signature_.Get(), 1u, tile_dispatch_args_buffer_.Get(), 0, nullptr, 0);
+                    paint_cmd_list_->ResourceBarrier(1, &p_uav_b);
+                }
+
+                if (paint_timestamp_frequency_ > 0 && paint_timestamp_heap_) {
+                    paint_cmd_list_->EndQuery(paint_timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 3u);
+                    paint_cmd_list_->ResolveQueryData(
+                        paint_timestamp_heap_.Get(),
+                        D3D12_QUERY_TYPE_TIMESTAMP,
+                        0u,
+                        paint_timestamps_count,
+                        paint_timestamp_readback_.Get(),
+                        0u);
+                }
+
+                D3D12_RESOURCE_BARRIER stats_src{};
+                stats_src.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                stats_src.Transition.pResource = tile_indirect_args_uav_.Get();
+                stats_src.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                stats_src.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                stats_src.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                paint_cmd_list_->ResourceBarrier(1, &stats_src);
+                paint_cmd_list_->CopyBufferRegion(paint_stats_readback_.Get(), 0, tile_indirect_args_uav_.Get(), 0, indirect_bytes);
+
+                D3D12_RESOURCE_BARRIER end_b[8]{};
+                for (int r = 0; r < 6; ++r) {
+                    end_b[r].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    end_b[r].Transition.pResource = write_res[r];
+                    end_b[r].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                    end_b[r].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+                    end_b[r].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                }
+                end_b[6].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                end_b[6].Transition.pResource = tile_indirect_args_uav_.Get();
+                end_b[6].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                end_b[6].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+                end_b[6].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                UINT end_count = 7u;
+                if (!use_slicing) {
+                    end_b[7].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    end_b[7].Transition.pResource = tile_dispatch_args_buffer_.Get();
+                    end_b[7].Transition.StateBefore = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+                    end_b[7].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+                    end_b[7].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                    end_count = 8u;
+                }
+                paint_cmd_list_->ResourceBarrier(end_count, end_b);
+
+                check(paint_cmd_list_->Close(), "Close paint compute cmdlist");
+                if (slot_present_fence_values_[next_write] > 0 && fence_->GetCompletedValue() < slot_present_fence_values_[next_write]) {
+                    check(paint_queue_->Wait(fence_.Get(), slot_present_fence_values_[next_write]), "Wait direct present fence on paint queue");
+                }
+                ID3D12CommandList* p_lists[] = {paint_cmd_list_.Get()};
+                paint_queue_->ExecuteCommandLists(1, p_lists);
+                inflight_paint_fence_value_ = next_paint_fence_value_++;
+                check(paint_queue_->Signal(paint_fence_.Get(), inflight_paint_fence_value_), "Signal paint fence");
+                paint_in_flight_ = true;
+                paint_write_slot_ = next_write;
+                paint_read_slot_ = next_read;
+                inflight_paint_camera_ = cam;
+                paint_slice_active_ = use_slicing;
+                paint_slice_first_chunk_ = use_slicing;
+                paint_next_tile_ = use_slicing ? slice_chunk : 0u;
+                paint_total_tiles_ = effective_budget;
+                paint_chunk_tiles_ = slice_chunk;
+
+                if (!has_published_slot_) {
+                    wait_for_paint_fence(inflight_paint_fence_value_);
+                    paint_in_flight_ = false;
+                    paint_slice_active_ = false;
+                    paint_slice_first_chunk_ = false;
+                    published_slot_ = paint_write_slot_;
+                    published_camera_ = inflight_paint_camera_;
+                    has_published_slot_ = true;
+                    has_valid_cache_ = true;
+                    result.paint_completed = true;
+                    harvest_paint_metrics(-1, -1, -1);
+                }
+            }
+        } else {
+            result.async_reused_present = true;
+        }
+        present_slot = published_slot_;
+    }
+
+    const CameraBasis& pub_cam = (async_mode && has_published_slot_) ? published_camera_ : cam;
+    const float pub_tan_x = pub_cam.tan_half_fov_y * aspect;
+    const float cam_diff = std::abs(cam.position.x - pub_cam.position.x)
+        + std::abs(cam.position.y - pub_cam.position.y)
+        + std::abs(cam.position.z - pub_cam.position.z)
+        + std::abs(cam.forward.x - pub_cam.forward.x)
+        + std::abs(cam.forward.y - pub_cam.forward.y)
+        + std::abs(cam.forward.z - pub_cam.forward.z);
+    const bool late_warp_active = async_mode && has_published_slot_ && (cam_diff > 1e-5f);
+
     PresentConstantsData present_cb{};
     present_cb.viewport_and_flags[0] = static_cast<float>(viewport_width_);
     present_cb.viewport_and_flags[1] = static_cast<float>(viewport_height_);
@@ -1224,6 +1752,35 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     present_cb.tile_grid_params[3] = tiles_y;
     present_cb.visual_flags[0] = config.coarse_blur_enabled ? 1.0f : 0.0f;
     present_cb.visual_flags[1] = config.tile_grid_enabled ? 1.0f : 0.0f;
+    present_cb.cur_cam_pos_tany[0] = cam.position.x;
+    present_cb.cur_cam_pos_tany[1] = cam.position.y;
+    present_cb.cur_cam_pos_tany[2] = cam.position.z;
+    present_cb.cur_cam_pos_tany[3] = cam.tan_half_fov_y;
+    present_cb.cur_cam_right_tanx[0] = cam.right.x;
+    present_cb.cur_cam_right_tanx[1] = cam.right.y;
+    present_cb.cur_cam_right_tanx[2] = cam.right.z;
+    present_cb.cur_cam_right_tanx[3] = tan_x;
+    present_cb.cur_cam_up_warp[0] = cam.up.x;
+    present_cb.cur_cam_up_warp[1] = cam.up.y;
+    present_cb.cur_cam_up_warp[2] = cam.up.z;
+    present_cb.cur_cam_up_warp[3] = late_warp_active ? 1.0f : 0.0f;
+    present_cb.cur_cam_fwd_unused[0] = cam.forward.x;
+    present_cb.cur_cam_fwd_unused[1] = cam.forward.y;
+    present_cb.cur_cam_fwd_unused[2] = cam.forward.z;
+    present_cb.pub_cam_pos_rcptany[0] = pub_cam.position.x;
+    present_cb.pub_cam_pos_rcptany[1] = pub_cam.position.y;
+    present_cb.pub_cam_pos_rcptany[2] = pub_cam.position.z;
+    present_cb.pub_cam_pos_rcptany[3] = 1.0f / std::max(pub_cam.tan_half_fov_y, 1e-4f);
+    present_cb.pub_cam_right_rcptanx[0] = pub_cam.right.x;
+    present_cb.pub_cam_right_rcptanx[1] = pub_cam.right.y;
+    present_cb.pub_cam_right_rcptanx[2] = pub_cam.right.z;
+    present_cb.pub_cam_right_rcptanx[3] = 1.0f / std::max(pub_tan_x, 1e-4f);
+    present_cb.pub_cam_up_unused[0] = pub_cam.up.x;
+    present_cb.pub_cam_up_unused[1] = pub_cam.up.y;
+    present_cb.pub_cam_up_unused[2] = pub_cam.up.z;
+    present_cb.pub_cam_fwd_unused[0] = pub_cam.forward.x;
+    present_cb.pub_cam_fwd_unused[1] = pub_cam.forward.y;
+    present_cb.pub_cam_fwd_unused[2] = pub_cam.forward.z;
 
     std::memcpy(mapped_present_constants_ + static_cast<std::size_t>(buffer_index) * present_constant_stride, &present_cb, sizeof(present_cb));
 
@@ -1257,91 +1814,110 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     }
     std::memcpy(mapped_hud_constants_ + static_cast<std::size_t>(buffer_index) * hud_constant_stride, &hud_cb, sizeof(hud_cb));
 
-    const UINT write_slot = active_write_slot_;
-    const UINT read_slot = 1u - write_slot;
-
     check(command_allocators_[buffer_index]->Reset(), "Reset command allocator");
     check(command_list_->Reset(command_allocators_[buffer_index].Get(), nullptr), "Reset command list");
 
-    transition_resource(command_list_.Get(), cache_slots_[read_slot].color_target.Get(), cache_slots_[read_slot].color_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition_resource(command_list_.Get(), cache_slots_[read_slot].depth_target.Get(), cache_slots_[read_slot].depth_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition_resource(command_list_.Get(), cache_slots_[read_slot].vis_target.Get(), cache_slots_[read_slot].vis_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition_resource(command_list_.Get(), cache_slots_[read_slot].tile_dir_target.Get(), cache_slots_[read_slot].tile_dir_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition_resource(command_list_.Get(), cache_slots_[read_slot].static_base_target.Get(), cache_slots_[read_slot].static_base_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition_resource(command_list_.Get(), cache_slots_[read_slot].static_nrm_target.Get(), cache_slots_[read_slot].static_nrm_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-
-    transition_resource(command_list_.Get(), cache_slots_[write_slot].color_target.Get(), cache_slots_[write_slot].color_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    transition_resource(command_list_.Get(), cache_slots_[write_slot].depth_target.Get(), cache_slots_[write_slot].depth_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    transition_resource(command_list_.Get(), cache_slots_[write_slot].vis_target.Get(), cache_slots_[write_slot].vis_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    transition_resource(command_list_.Get(), cache_slots_[write_slot].tile_dir_target.Get(), cache_slots_[write_slot].tile_dir_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    transition_resource(command_list_.Get(), cache_slots_[write_slot].static_base_target.Get(), cache_slots_[write_slot].static_base_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    transition_resource(command_list_.Get(), cache_slots_[write_slot].static_nrm_target.Get(), cache_slots_[write_slot].static_nrm_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-
-    const std::uint64_t indirect_bytes = static_cast<std::uint64_t>(indirect_u32_count) * sizeof(std::uint32_t);
-    transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_COPY_DEST);
-    command_list_->CopyBufferRegion(tile_indirect_args_uav_.Get(), 0, tile_indirect_args_init_upload_.Get(), 0, indirect_bytes);
-    transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-
     const UINT ts_base = buffer_index * timestamps_per_frame;
-    if (timestamp_frequency_ > 0 && timestamp_heap_) {
-        command_list_->EndQuery(timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ts_base + 0u);
-    }
+    if (!async_mode) {
+        const UINT write_slot = active_write_slot_;
+        const UINT read_slot = (active_write_slot_ + cache_slot_count - 1u) % cache_slot_count;
+        present_slot = write_slot;
+        result.paint_completed = true;
 
-    ID3D12DescriptorHeap* compute_heaps[] = {compute_heap_.Get()};
-    command_list_->SetDescriptorHeaps(1, compute_heaps);
-    command_list_->SetComputeRootSignature(tile_root_signature_.Get());
-    command_list_->SetComputeRootConstantBufferView(
-        0,
-        tile_constant_buffer_->GetGPUVirtualAddress() + static_cast<std::uint64_t>(buffer_index) * tile_constant_stride);
-    D3D12_GPU_DESCRIPTOR_HANDLE compute_gpu_handle = compute_heap_->GetGPUDescriptorHandleForHeapStart();
-    compute_gpu_handle.ptr += static_cast<UINT64>(write_slot * compute_descriptors_per_slot) * srv_descriptor_stride_;
-    command_list_->SetComputeRootDescriptorTable(1, compute_gpu_handle);
+        transition_resource(command_list_.Get(), cache_slots_[read_slot].color_target.Get(), cache_slots_[read_slot].color_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        transition_resource(command_list_.Get(), cache_slots_[read_slot].depth_target.Get(), cache_slots_[read_slot].depth_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        transition_resource(command_list_.Get(), cache_slots_[read_slot].vis_target.Get(), cache_slots_[read_slot].vis_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        transition_resource(command_list_.Get(), cache_slots_[read_slot].tile_dir_target.Get(), cache_slots_[read_slot].tile_dir_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        transition_resource(command_list_.Get(), cache_slots_[read_slot].static_base_target.Get(), cache_slots_[read_slot].static_base_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        transition_resource(command_list_.Get(), cache_slots_[read_slot].static_nrm_target.Get(), cache_slots_[read_slot].static_nrm_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-    command_list_->SetPipelineState(feeder_score_pipeline_.Get());
-    command_list_->Dispatch(tiles_x, tiles_y, 1u);
+        transition_resource(command_list_.Get(), cache_slots_[write_slot].color_target.Get(), cache_slots_[write_slot].color_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transition_resource(command_list_.Get(), cache_slots_[write_slot].depth_target.Get(), cache_slots_[write_slot].depth_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transition_resource(command_list_.Get(), cache_slots_[write_slot].vis_target.Get(), cache_slots_[write_slot].vis_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transition_resource(command_list_.Get(), cache_slots_[write_slot].tile_dir_target.Get(), cache_slots_[write_slot].tile_dir_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transition_resource(command_list_.Get(), cache_slots_[write_slot].static_base_target.Get(), cache_slots_[write_slot].static_base_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transition_resource(command_list_.Get(), cache_slots_[write_slot].static_nrm_target.Get(), cache_slots_[write_slot].static_nrm_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
-    D3D12_RESOURCE_BARRIER uav_barrier{};
-    uav_barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    uav_barrier.UAV.pResource = nullptr;
-    command_list_->ResourceBarrier(1, &uav_barrier);
+        transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_COPY_DEST);
+        command_list_->CopyBufferRegion(tile_indirect_args_uav_.Get(), 0, tile_indirect_args_init_upload_.Get(), 0, indirect_bytes);
+        transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
-    if (timestamp_frequency_ > 0 && timestamp_heap_) {
-        command_list_->EndQuery(timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ts_base + 1u);
-    }
+        if (timestamp_frequency_ > 0 && timestamp_heap_) {
+            command_list_->EndQuery(timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ts_base + 0u);
+        }
 
-    command_list_->SetPipelineState(queue_admit_pipeline_.Get());
-    command_list_->Dispatch((morton_limit + 255u) / 256u, 1u, 1u);
-    command_list_->ResourceBarrier(1, &uav_barrier);
+        ID3D12DescriptorHeap* compute_heaps[] = {compute_heap_.Get()};
+        command_list_->SetDescriptorHeaps(1, compute_heaps);
+        command_list_->SetComputeRootSignature(tile_root_signature_.Get());
+        command_list_->SetComputeRootConstantBufferView(
+            0,
+            tile_constant_buffer_->GetGPUVirtualAddress() + static_cast<std::uint64_t>(buffer_index) * tile_constant_stride);
+        const UINT table_index = write_slot * cache_slot_count + read_slot;
+        D3D12_GPU_DESCRIPTOR_HANDLE compute_gpu_handle = compute_heap_->GetGPUDescriptorHandleForHeapStart();
+        compute_gpu_handle.ptr += static_cast<UINT64>(table_index * compute_descriptors_per_slot) * srv_descriptor_stride_;
+        command_list_->SetComputeRootDescriptorTable(1, compute_gpu_handle);
 
-    if (timestamp_frequency_ > 0 && timestamp_heap_) {
-        command_list_->EndQuery(timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ts_base + 2u);
-    }
+        command_list_->SetPipelineState(feeder_score_pipeline_.Get());
+        command_list_->Dispatch(tiles_x, tiles_y, 1u);
 
-    transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    transition_resource(command_list_.Get(), tile_dispatch_args_buffer_.Get(), dispatch_args_state_, D3D12_RESOURCE_STATE_COPY_DEST);
-    command_list_->CopyBufferRegion(tile_dispatch_args_buffer_.Get(), 0, tile_indirect_args_uav_.Get(), 0, sizeof(D3D12_DISPATCH_ARGUMENTS));
-    transition_resource(command_list_.Get(), tile_dispatch_args_buffer_.Get(), dispatch_args_state_, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-    transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        D3D12_RESOURCE_BARRIER uav_barrier{};
+        uav_barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        uav_barrier.UAV.pResource = nullptr;
+        command_list_->ResourceBarrier(1, &uav_barrier);
 
-    command_list_->SetPipelineState(tile_execute_pipeline_.Get());
-    command_list_->ExecuteIndirect(dispatch_command_signature_.Get(), 1u, tile_dispatch_args_buffer_.Get(), 0, nullptr, 0);
-    command_list_->ResourceBarrier(1, &uav_barrier);
+        if (timestamp_frequency_ > 0 && timestamp_heap_) {
+            command_list_->EndQuery(timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ts_base + 1u);
+        }
 
-    if (timestamp_frequency_ > 0 && timestamp_heap_) {
+        command_list_->SetPipelineState(queue_admit_pipeline_.Get());
+        command_list_->Dispatch((morton_limit + 255u) / 256u, 1u, 1u);
+        command_list_->ResourceBarrier(1, &uav_barrier);
+
+        if (timestamp_frequency_ > 0 && timestamp_heap_) {
+            command_list_->EndQuery(timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ts_base + 2u);
+        }
+
+        transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        transition_resource(command_list_.Get(), tile_dispatch_args_buffer_.Get(), dispatch_args_state_, D3D12_RESOURCE_STATE_COPY_DEST);
+        command_list_->CopyBufferRegion(tile_dispatch_args_buffer_.Get(), 0, tile_indirect_args_uav_.Get(), 0, sizeof(D3D12_DISPATCH_ARGUMENTS));
+        transition_resource(command_list_.Get(), tile_dispatch_args_buffer_.Get(), dispatch_args_state_, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+        const std::uint32_t zero_slice[2] = {0u, 0u};
+        command_list_->SetComputeRoot32BitConstants(2, 2, zero_slice, 0);
+        command_list_->SetPipelineState(tile_execute_pipeline_.Get());
+        command_list_->ExecuteIndirect(dispatch_command_signature_.Get(), 1u, tile_dispatch_args_buffer_.Get(), 0, nullptr, 0);
+        command_list_->ResourceBarrier(1, &uav_barrier);
+
+        if (timestamp_frequency_ > 0 && timestamp_heap_) {
+            command_list_->EndQuery(timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ts_base + 3u);
+        }
+
+        transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        command_list_->CopyBufferRegion(
+            tile_stats_readback_.Get(),
+            static_cast<std::uint64_t>(buffer_index) * indirect_bytes,
+            tile_indirect_args_uav_.Get(),
+            0,
+            indirect_bytes);
+
+        transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), tile_dispatch_args_buffer_.Get(), dispatch_args_state_, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), cache_slots_[read_slot].color_target.Get(), cache_slots_[read_slot].color_state, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), cache_slots_[read_slot].depth_target.Get(), cache_slots_[read_slot].depth_state, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), cache_slots_[read_slot].vis_target.Get(), cache_slots_[read_slot].vis_state, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), cache_slots_[read_slot].tile_dir_target.Get(), cache_slots_[read_slot].tile_dir_state, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), cache_slots_[read_slot].static_base_target.Get(), cache_slots_[read_slot].static_base_state, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), cache_slots_[read_slot].static_nrm_target.Get(), cache_slots_[read_slot].static_nrm_state, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), cache_slots_[write_slot].vis_target.Get(), cache_slots_[write_slot].vis_state, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), cache_slots_[write_slot].static_base_target.Get(), cache_slots_[write_slot].static_base_state, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), cache_slots_[write_slot].static_nrm_target.Get(), cache_slots_[write_slot].static_nrm_state, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), cache_slots_[write_slot].color_target.Get(), cache_slots_[write_slot].color_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        transition_resource(command_list_.Get(), cache_slots_[write_slot].tile_dir_target.Get(), cache_slots_[write_slot].tile_dir_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        transition_resource(command_list_.Get(), cache_slots_[write_slot].depth_target.Get(), cache_slots_[write_slot].depth_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    } else if (timestamp_frequency_ > 0 && timestamp_heap_) {
         command_list_->EndQuery(timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ts_base + 3u);
     }
-
-    transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    command_list_->CopyBufferRegion(
-        tile_stats_readback_.Get(),
-        static_cast<std::uint64_t>(buffer_index) * indirect_bytes,
-        tile_indirect_args_uav_.Get(),
-        0,
-        indirect_bytes);
-
-    transition_resource(command_list_.Get(), cache_slots_[write_slot].color_target.Get(), cache_slots_[write_slot].color_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    transition_resource(command_list_.Get(), cache_slots_[write_slot].tile_dir_target.Get(), cache_slots_[write_slot].tile_dir_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    transition_resource(command_list_.Get(), cache_slots_[write_slot].depth_target.Get(), cache_slots_[write_slot].depth_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
     D3D12_RESOURCE_BARRIER bb_to_rtv{};
     bb_to_rtv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -1371,20 +1947,28 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
         1,
         hud_constant_buffer_->GetGPUVirtualAddress() + static_cast<std::uint64_t>(buffer_index) * hud_constant_stride);
     D3D12_GPU_DESCRIPTOR_HANDLE present_gpu_handle = present_srv_heap_->GetGPUDescriptorHandleForHeapStart();
-    present_gpu_handle.ptr += static_cast<UINT64>(write_slot * present_descriptors_per_slot) * srv_descriptor_stride_;
+    present_gpu_handle.ptr += static_cast<UINT64>(present_slot * present_descriptors_per_slot) * srv_descriptor_stride_;
     command_list_->SetGraphicsRootDescriptorTable(2, present_gpu_handle);
     command_list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     command_list_->DrawInstanced(3u, 1u, 0u, 0u);
 
+    if (!async_mode) {
+        transition_resource(command_list_.Get(), cache_slots_[present_slot].color_target.Get(), cache_slots_[present_slot].color_state, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), cache_slots_[present_slot].tile_dir_target.Get(), cache_slots_[present_slot].tile_dir_state, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), cache_slots_[present_slot].depth_target.Get(), cache_slots_[present_slot].depth_state, D3D12_RESOURCE_STATE_COMMON);
+    }
+
     if (timestamp_frequency_ > 0 && timestamp_heap_) {
         command_list_->EndQuery(timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ts_base + 4u);
+        const UINT resolve_start = async_mode ? (ts_base + 3u) : ts_base;
+        const UINT resolve_count = async_mode ? 2u : timestamps_per_frame;
         command_list_->ResolveQueryData(
             timestamp_heap_.Get(),
             D3D12_QUERY_TYPE_TIMESTAMP,
-            ts_base,
-            timestamps_per_frame,
+            resolve_start,
+            resolve_count,
             timestamp_readback_.Get(),
-            static_cast<std::uint64_t>(ts_base) * sizeof(std::uint64_t));
+            static_cast<std::uint64_t>(resolve_start) * sizeof(std::uint64_t));
     }
 
     if (config.capture_output_path) {
@@ -1440,14 +2024,18 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     check(command_queue_->Signal(fence_.Get(), signal_value), "Signal frame fence");
     buffer_fence_values_[buffer_index] = signal_value;
     buffer_has_data_[buffer_index] = true;
+    slot_present_fence_values_[present_slot] = signal_value;
 
     if (config.capture_output_path) {
         wait_for_fence(signal_value);
         write_ppm_capture(config.capture_output_path);
     }
 
-    active_write_slot_ = read_slot;
-    has_valid_cache_ = true;
+    last_presented_slot_ = present_slot;
+    if (!async_mode) {
+        active_write_slot_ = (active_write_slot_ + 1u) % cache_slot_count;
+        has_valid_cache_ = true;
+    }
     return result;
 }
 

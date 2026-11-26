@@ -52,6 +52,8 @@ struct FrameExecutionResult {
     TileUarchMetrics tile_metrics{};
     bool missed_deadline = false;
     bool has_completed_metrics = false;
+    bool paint_completed = false;
+    bool async_reused_present = false;
 };
 
 struct RenderFrameConfig {
@@ -68,6 +70,7 @@ struct RenderFrameConfig {
     bool pbr_enabled = true;
     bool light_inval_enabled = true;
     bool decoupled_light_enabled = true;
+    bool async_present_enabled = false;
     bool overlay_enabled = true;
     bool vsync_enabled = false;
     const HudOverlayState* hud = nullptr;
@@ -97,14 +100,15 @@ public:
 
 private:
     static constexpr UINT swap_chain_buffer_count = 2;
-    static constexpr UINT cache_slot_count = 2;
+    static constexpr UINT cache_slot_count = 3;
     static constexpr UINT compute_descriptors_per_slot = 17;
     static constexpr UINT present_descriptors_per_slot = 3;
     static constexpr UINT max_tile_capacity = 262144;
     static constexpr UINT indirect_u32_count = 32;
     static constexpr UINT timestamps_per_frame = 5;
+    static constexpr UINT paint_timestamps_count = 4;
     static constexpr std::size_t tile_constant_stride = 512;
-    static constexpr std::size_t present_constant_stride = 256;
+    static constexpr std::size_t present_constant_stride = 512;
     static constexpr std::size_t hud_constant_stride = 2560;
     static constexpr DWORD gpu_wait_timeout_ms = 5000;
 
@@ -142,6 +146,8 @@ private:
     void create_swap_chain_targets();
     void create_cache_targets();
     void wait_for_fence(std::uint64_t value);
+    void wait_for_paint_fence(std::uint64_t value);
+    void flush_paint_queue();
     void transition_resource(
         ID3D12GraphicsCommandList* cmd,
         ID3D12Resource* resource,
@@ -150,10 +156,49 @@ private:
     void write_ppm_capture(const wchar_t* path);
 
     OsHandle fence_event_;
+    OsHandle paint_fence_event_;
     HANDLE frame_latency_waitable_object_ = nullptr;
     Microsoft::WRL::ComPtr<IDXGIFactory4> factory_;
     Microsoft::WRL::ComPtr<ID3D12Device> device_;
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> command_queue_;
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> paint_queue_;
+    Microsoft::WRL::ComPtr<ID3D12CommandAllocator> paint_allocator_;
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> paint_cmd_list_;
+    Microsoft::WRL::ComPtr<ID3D12Fence> paint_fence_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> paint_constant_buffer_;
+    std::uint8_t* mapped_paint_constants_ = nullptr;
+    Microsoft::WRL::ComPtr<ID3D12Resource> paint_stats_readback_;
+    const std::uint32_t* mapped_paint_stats_ = nullptr;
+    Microsoft::WRL::ComPtr<ID3D12QueryHeap> paint_timestamp_heap_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> paint_timestamp_readback_;
+    const std::uint64_t* mapped_paint_timestamps_ = nullptr;
+    std::uint64_t paint_timestamp_frequency_ = 0;
+    std::uint64_t next_paint_fence_value_ = 1;
+    std::uint64_t inflight_paint_fence_value_ = 0;
+    bool paint_in_flight_ = false;
+    bool has_published_slot_ = false;
+    UINT published_slot_ = 0;
+    UINT paint_write_slot_ = 0;
+    UINT paint_read_slot_ = 0;
+    UINT last_presented_slot_ = 0;
+    std::array<std::uint64_t, cache_slot_count> slot_present_fence_values_{};
+    CameraBasis published_camera_{};
+    CameraBasis inflight_paint_camera_{};
+    TileUarchMetrics last_async_tile_metrics_{};
+    std::int64_t last_async_feeder_us_ = -1;
+    std::int64_t last_async_queue_us_ = -1;
+    std::int64_t last_async_execute_us_ = -1;
+    bool has_async_paint_metrics_ = false;
+    bool was_async_mode_ = false;
+    bool paint_slice_active_ = false;
+    bool paint_slice_first_chunk_ = false;
+    UINT paint_next_tile_ = 0;
+    UINT paint_total_tiles_ = 0;
+    UINT paint_chunk_tiles_ = 0;
+    std::int64_t paint_feeder_accum_us_ = 0;
+    std::int64_t paint_queue_accum_us_ = 0;
+    std::int64_t paint_exec_accum_us_ = 0;
+    double paint_us_per_tile_ewma_ = 0.0;
     Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_chain_;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtv_heap_;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> compute_heap_;

@@ -20,6 +20,11 @@ cbuffer TileUarchConstants : register(b0) {
     float4 prev_light1_pos_pbr;
 };
 
+cbuffer TileExecSlice : register(b1) {
+    uint exec_tile_offset;
+    uint exec_use_slice;
+};
+
 Texture2D<float4> prev_color_texture : register(t0);
 Texture2D<float> prev_depth_texture : register(t1);
 Texture2D<uint> prev_vis_texture : register(t2);
@@ -1271,7 +1276,14 @@ void tile_queue_admit_main(uint3 dispatch_thread_id : SV_DispatchThreadID) {
 void tile_execute_main(
     uint3 group_id : SV_GroupID,
     uint3 group_thread_id : SV_GroupThreadID) {
-    uint packed = tile_job_queue_uav[group_id.x];
+    uint job_idx = (exec_use_slice != 0u) ? (exec_tile_offset + group_id.x) : group_id.x;
+    if (exec_use_slice != 0u) {
+        uint admitted_total = tile_indirect_args_uav.Load(0);
+        if (job_idx >= admitted_total) {
+            return;
+        }
+    }
+    uint packed = tile_job_queue_uav[job_idx];
     uint tile_x = packed & 0x7FFu;
     uint tile_y = (packed >> 11u) & 0x7FFu;
 

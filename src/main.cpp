@@ -90,6 +90,10 @@ public:
         bool pbr_enabled,
         bool light_inval_enabled,
         bool decoupled_light_enabled,
+        bool async_present_enabled,
+        std::int64_t async_paint_count,
+        std::int64_t async_reused_presents,
+        std::int32_t async_paint_hz_x10,
         bool governor_enabled,
         bool governor_bypass_active,
         std::int32_t governor_effective_budget_pct,
@@ -123,6 +127,10 @@ public:
         std::atomic_ref<std::int32_t>(state_->pbr_enabled).store(pbr_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->light_inval_enabled).store(light_inval_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->decoupled_light_enabled).store(decoupled_light_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->async_present_enabled).store(async_present_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int64_t>(state_->async_paint_count).store(async_paint_count, std::memory_order_release);
+        std::atomic_ref<std::int64_t>(state_->async_reused_presents).store(async_reused_presents, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->async_paint_hz_x10).store(async_paint_hz_x10, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->governor_enabled).store(governor_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->governor_bypass_active).store(governor_bypass_active ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->governor_effective_budget_pct).store(governor_effective_budget_pct, std::memory_order_release);
@@ -419,6 +427,12 @@ struct AppContext {
     bool pbr_enabled = true;
     bool light_inval_enabled = true;
     bool decoupled_light_enabled = true;
+    bool async_present_enabled = false;
+    std::int64_t async_paint_count = 0;
+    std::int64_t async_reused_presents = 0;
+    double smoothed_paint_interval_us = 8333.0;
+    std::chrono::steady_clock::time_point last_paint_complete_time{};
+    bool has_paint_time = false;
     bool overlay_enabled = true;
     bool vsync_enabled = false;
     bool paused = false;
@@ -590,6 +604,14 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 if (app->renderer) app->renderer->invalidate_cache();
                 return 0;
             }
+            if (wparam == 'N') {
+                app->async_present_enabled = !app->async_present_enabled;
+                app->async_paint_count = 0;
+                app->async_reused_presents = 0;
+                app->has_paint_time = false;
+                if (app->renderer) app->renderer->invalidate_cache();
+                return 0;
+            }
             if (wparam == 'S') {
                 app->tile_shape = static_cast<continuous_render_lab::TileShape>((static_cast<int>(app->tile_shape) + 1) % 8);
                 if (app->renderer) app->renderer->invalidate_cache();
@@ -728,6 +750,13 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     break;
                 case continuous_render_lab::ControlCommand::set_decoupled_light:
                     app->decoupled_light_enabled = (val != 0);
+                    if (app->renderer) app->renderer->invalidate_cache();
+                    break;
+                case continuous_render_lab::ControlCommand::set_async_present:
+                    app->async_present_enabled = (val != 0);
+                    app->async_paint_count = 0;
+                    app->async_reused_presents = 0;
+                    app->has_paint_time = false;
                     if (app->renderer) app->renderer->invalidate_cache();
                     break;
                 case continuous_render_lab::ControlCommand::set_governor:
@@ -965,6 +994,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             cfg.pbr_enabled = app.pbr_enabled;
             cfg.light_inval_enabled = app.light_inval_enabled;
             cfg.decoupled_light_enabled = app.decoupled_light_enabled;
+            cfg.async_present_enabled = app.calibrator.active ? false : app.async_present_enabled;
             cfg.overlay_enabled = app.overlay_enabled;
             cfg.vsync_enabled = app.vsync_enabled;
             cfg.hud = &hud;
@@ -986,6 +1016,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 }
             } else if (!app.calibrator.active) {
                 app.governor.observe(exec, app.pacer.target_period_us(), snapshot.discontinuity);
+            }
+            if (exec.paint_completed) {
+                app.async_paint_count += 1;
+                const auto paint_now = std::chrono::steady_clock::now();
+                if (app.has_paint_time) {
+                    const double p_dt = static_cast<double>(std::chrono::duration_cast<std::chrono::microseconds>(paint_now - app.last_paint_complete_time).count());
+                    app.smoothed_paint_interval_us = app.smoothed_paint_interval_us * 0.85 + std::clamp(p_dt, 500.0, 250000.0) * 0.15;
+                }
+                app.last_paint_complete_time = paint_now;
+                app.has_paint_time = true;
+            }
+            if (exec.async_reused_present) {
+                app.async_reused_presents += 1;
             }
             if (active_cap_tag > 0u) {
                 publisher.record_capture(active_cap_tag, frame_id);
@@ -1048,17 +1091,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 std::snprintf(
                     line2,
                     sizeof(line2),
-                    "GPU F:%.2f Q:%.2f E:%.2f P:%.2fMS  GOV:%s LD:%d%%",
+                    "GPU F:%.2f Q:%.2f E:%.2f P:%.2fMS  ASY:%s GOV:%s LD:%d%%",
                     exec.feeder_gpu_us >= 0 ? exec.feeder_gpu_us * 0.001 : 0.0,
                     exec.queue_gpu_us >= 0 ? exec.queue_gpu_us * 0.001 : 0.0,
                     exec.execute_gpu_us >= 0 ? exec.execute_gpu_us * 0.001 : 0.0,
                     exec.present_gpu_us >= 0 ? exec.present_gpu_us * 0.001 : 0.0,
+                    app.async_present_enabled ? "ON" : "OFF",
                     app.governor.enabled ? (app.governor.bypass_active ? "BYP" : "AUTO") : "MAN",
                     app.load_pct);
                 std::snprintf(
                     line3,
                     sizeof(line3),
-                    "[SPC]4D [8]DYNLT [G]CLN [H]GOV [C]CUT [U]FULL [F1-F5]");
+                    "[SPC]4D [8]DYNLT [G]CLN [N]ASYNC [H]GOV [S]SHP [F1-F5]");
                 write_hud_line(hud.lines[0], line0);
                 write_hud_line(hud.lines[1], line1);
                 write_hud_line(hud.lines[2], line2);
@@ -1085,6 +1129,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 app.pbr_enabled,
                 app.light_inval_enabled,
                 app.decoupled_light_enabled,
+                app.async_present_enabled,
+                app.async_paint_count,
+                app.async_reused_presents,
+                static_cast<std::int32_t>(std::llround((app.smoothed_paint_interval_us > 1.0 ? (10000000.0 / app.smoothed_paint_interval_us) : 0.0))),
                 app.governor.enabled,
                 app.governor.bypass_active,
                 effective_budget_pct,

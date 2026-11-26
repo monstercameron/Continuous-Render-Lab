@@ -47,6 +47,7 @@ enum class ControlCommand : WPARAM {
     set_governor = 27,
     trigger_cut = 28,
     set_decoupled_light = 29,
+    set_async_present = 30,
 };
 
 enum class LoadKind : std::int32_t {
@@ -237,6 +238,10 @@ struct RuntimeState {
     std::int32_t pbr_enabled;
     std::int32_t light_inval_enabled;
     std::int32_t decoupled_light_enabled;
+    std::int32_t async_present_enabled;
+    std::int64_t async_paint_count;
+    std::int64_t async_reused_presents;
+    std::int32_t async_paint_hz_x10;
     std::int32_t governor_enabled;
     std::int32_t governor_bypass_active;
     std::int32_t governor_effective_budget_pct;
