@@ -47,6 +47,7 @@ groupshared uint g_max_age_in_tile;
 groupshared uint g_uncached_count;
 groupshared uint g_softened_count;
 groupshared uint g_max_blur_debt;
+groupshared uint g_max_light_urgency;
 
 float box_distance(float3 world_position, float3 half_size) {
     float3 offset = abs(world_position) - half_size;
@@ -269,45 +270,47 @@ float3 aces_tonemap(float3 x) {
     return saturate((safe_x * (2.51 * safe_x + 0.03)) / (safe_x * (2.43 * safe_x + 0.59) + 0.14));
 }
 
-float trace_soft_shadow(float3 origin, float3 light_pos, float3 ball_center, int max_steps, float target_stop_radius) {
+float trace_soft_shadow(float3 origin, float3 light_pos, float3 ball_center, int max_steps, float target_stop_radius, float jitter) {
     float3 to_light = light_pos - origin;
     float max_dist = length(to_light);
     float limit_dist = max_dist - target_stop_radius;
-    if (limit_dist <= 0.05) return 1.0;
+    if (limit_dist <= 0.04) return 1.0;
     float3 dir = to_light / max(max_dist, 1e-4);
-    float t = 0.05;
+    float t = 0.035 + 0.02 * jitter;
     float prev_d = 1e6;
     float shadow = 1.0;
     [loop]
     for (int i = 0; i < max_steps; ++i) {
         float d = scene_distance_geometry(origin + dir * t, ball_center).x;
-        if (d < 0.004) return 0.0;
+        if (d < 0.0035) return 0.0;
         float y = (d * d) / max(2.0 * prev_d, 1e-4);
         float d_corr = sqrt(max(0.0, d * d - y * y));
-        shadow = min(shadow, saturate(10.0 * d_corr / max(0.02, t - y)));
+        shadow = min(shadow, saturate(9.5 * d_corr / max(0.015, t - y)));
         prev_d = d;
-        t += clamp(d, 0.035, 0.42);
+        t += clamp(d, 0.015, 0.38);
         if (t >= limit_dist) break;
     }
-    return saturate(shadow);
+    shadow = saturate(shadow);
+    return shadow * shadow * (3.0 - 2.0 * shadow);
 }
 
-float trace_directional_soft_shadow(float3 origin, float3 dir, float3 ball_center) {
-    float t = 0.06;
+float trace_directional_soft_shadow(float3 origin, float3 dir, float3 ball_center, float jitter) {
+    float t = 0.04 + 0.025 * jitter;
     float prev_d = 1e6;
     float shadow = 1.0;
     [loop]
-    for (int i = 0; i < 24; ++i) {
+    for (int i = 0; i < 28; ++i) {
         float d = scene_distance_occluders(origin + dir * t, ball_center);
-        if (d < 0.004) return 0.0;
+        if (d < 0.0035) return 0.0;
         float y = (d * d) / max(2.0 * prev_d, 1e-4);
         float d_corr = sqrt(max(0.0, d * d - y * y));
-        shadow = min(shadow, saturate(9.0 * d_corr / max(0.02, t - y)));
+        shadow = min(shadow, saturate(8.5 * d_corr / max(0.015, t - y)));
         prev_d = d;
-        t += clamp(d, 0.04, 0.55);
+        t += clamp(d, 0.018, 0.50);
         if (t > 12.0) break;
     }
-    return saturate(shadow);
+    shadow = saturate(shadow);
+    return shadow * shadow * (3.0 - 2.0 * shadow);
 }
 
 float compute_sdf_ao(float3 world_position, float3 geom_normal, float3 ball_center) {
@@ -378,7 +381,8 @@ float3 evaluate_pbr_shading(
     float distance_travelled,
     uint mat_id,
     float3 ball_center,
-    float linear_view_depth) {
+    float linear_view_depth,
+    float shadow_jitter) {
     if (mat_id == 7u) {
         return float3(2.8, 2.0, 0.95);
     }
@@ -424,7 +428,7 @@ float3 evaluate_pbr_shading(
     float3 key_dir = float3(-0.45966, 0.77942, -0.41969);
     float key_ndotl_geom = dot(geom_normal, key_dir);
     float key_shadow = (key_ndotl_geom > 0.01)
-        ? trace_directional_soft_shadow(world_position + geom_normal * 0.045, key_dir, ball_center)
+        ? trace_directional_soft_shadow(world_position + geom_normal * 0.04, key_dir, ball_center, shadow_jitter)
         : 0.0;
     float ao = compute_sdf_ao(world_position, geom_normal, ball_center);
     float3 color = evaluate_cook_torrance(normal, view_dir, key_dir, float3(1.15, 1.24, 1.38) * key_shadow, albedo, roughness, metallic);
@@ -447,9 +451,10 @@ float3 evaluate_pbr_shading(
         float3 l0_dir = l0_vec / l0_dist;
         float l0_geom_dot = dot(geom_normal, l0_dir);
         if (l0_geom_dot > 0.005) {
-            float falloff = saturate(1.0 - l0_dist / l0_rad);
-            float atten = (falloff * falloff * 32.0) / (0.35 + l0_dist * l0_dist * 0.34);
-            float shadow0 = trace_soft_shadow(world_position + geom_normal * 0.045, light0_pos_radius.xyz, ball_center, 28, 0.20);
+            float r0_norm = saturate(l0_dist / l0_rad);
+            float win0 = saturate(1.0 - r0_norm * r0_norm);
+            float atten = (win0 * win0 * 32.0) / (0.38 + l0_dist * l0_dist * 0.36);
+            float shadow0 = trace_soft_shadow(world_position + geom_normal * 0.04, light0_pos_radius.xyz, ball_center, 32, 0.20, shadow_jitter);
             color += evaluate_cook_torrance(
                 normal,
                 view_dir,
@@ -468,9 +473,10 @@ float3 evaluate_pbr_shading(
         float3 l1_dir = l1_vec / l1_dist;
         float l1_geom_dot = dot(geom_normal, l1_dir);
         if (l1_geom_dot > 0.005) {
-            float falloff = saturate(1.0 - l1_dist / l1_rad);
-            float atten = (falloff * falloff * 16.0) / (0.35 + l1_dist * l1_dist * 0.45);
-            float shadow1 = trace_soft_shadow(world_position + geom_normal * 0.045, light1_pos_radius.xyz, ball_center, 20, 0.78);
+            float r1_norm = saturate(l1_dist / l1_rad);
+            float win1 = saturate(1.0 - r1_norm * r1_norm);
+            float atten = (win1 * win1 * 16.0) / (0.38 + l1_dist * l1_dist * 0.48);
+            float shadow1 = trace_soft_shadow(world_position + geom_normal * 0.04, light1_pos_radius.xyz, ball_center, 24, 0.78, shadow_jitter);
             color += evaluate_cook_torrance(
                 normal,
                 view_dir,
@@ -618,6 +624,7 @@ void tile_feeder_score_main(
         g_uncached_count = 0u;
         g_softened_count = 0u;
         g_max_blur_debt = 0u;
+        g_max_light_urgency = 0u;
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -668,6 +675,7 @@ void tile_feeder_score_main(
     uint local_softened = 0u;
     uint local_max_age = 0u;
     uint local_max_blur = 0u;
+    uint local_max_light_urg = 0u;
 
     for (uint ly = group_thread_id.y; ly < tile_h; ly += 8u) {
         for (uint lx = group_thread_id.x; lx < tile_w; lx += 8u) {
@@ -737,23 +745,27 @@ void tile_feeder_score_main(
                 }
 
                 if (light_inval_enabled && mat_id != 7u) {
-                    float r0_eff = light0_pos_radius.w * 0.84;
-                    float r0_sq = r0_eff * r0_eff;
+                    float r0_sq = light0_pos_radius.w * light0_pos_radius.w;
                     if (light0_moved) {
                         float3 d0_curr = world_position - light0_pos_radius.xyz;
                         float3 d0_prev = world_position - prev_light0_pos_inval.xyz;
-                        if (dot(d0_curr, d0_curr) < r0_sq || dot(d0_prev, d0_prev) < r0_sq) {
+                        float d0_min_sq = min(dot(d0_curr, d0_curr), dot(d0_prev, d0_prev));
+                        if (d0_min_sq < r0_sq) {
                             pixel_light_dirty = true;
+                            float win0 = saturate(1.0 - d0_min_sq / max(r0_sq, 1e-4));
+                            local_max_light_urg = max(local_max_light_urg, (uint)(win0 * win0 * 255.0));
                         }
                     }
-                    if (!pixel_light_dirty && light1_moved && mat_id != 5u) {
-                        float r1_eff = light1_pos_radius.w * 0.86;
-                        float r1_sq = r1_eff * r1_eff;
+                    if (light1_moved && mat_id != 5u) {
+                        float r1_sq = light1_pos_radius.w * light1_pos_radius.w;
                         float3 d1_curr = world_position - light1_pos_radius.xyz;
                         float3 d1_prev = world_position - prev_light1_pos_pbr.xyz;
-                        if (dot(d1_curr, d1_curr) < r1_sq || dot(d1_prev, d1_prev) < r1_sq) {
+                        float d1_min_sq = min(dot(d1_curr, d1_curr), dot(d1_prev, d1_prev));
+                        if (d1_min_sq < r1_sq) {
                             pixel_light_dirty = true;
-                        } else {
+                            float win1 = saturate(1.0 - d1_min_sq / max(r1_sq, 1e-4));
+                            local_max_light_urg = max(local_max_light_urg, (uint)(win1 * win1 * 235.0));
+                        } else if (!pixel_light_dirty) {
                             float3 key_dir = float3(-0.45966, 0.77942, -0.41969);
                             float3 to_b0 = ball_center - world_position;
                             float proj0 = dot(to_b0, key_dir);
@@ -763,6 +775,7 @@ void tile_feeder_score_main(
                             float3 perp1 = to_b1 - key_dir * proj1;
                             if ((proj0 > 0.0 && dot(perp0, perp0) < 1.25) || (proj1 > 0.0 && dot(perp1, perp1) < 1.25)) {
                                 pixel_light_dirty = true;
+                                local_max_light_urg = max(local_max_light_urg, 240u);
                             } else {
                                 float3 to_l0 = light0_pos_radius.xyz - world_position;
                                 float l0_d2 = dot(to_l0, to_l0);
@@ -776,6 +789,7 @@ void tile_feeder_score_main(
                                     float3 q1 = to_b1 - l0_dir * p1;
                                     if ((p0 > 0.0 && p0 < l0_dist && dot(q0, q0) < 1.35) || (p1 > 0.0 && p1 < l0_dist && dot(q1, q1) < 1.35)) {
                                         pixel_light_dirty = true;
+                                        local_max_light_urg = max(local_max_light_urg, 240u);
                                     }
                                 }
                             }
@@ -783,6 +797,7 @@ void tile_feeder_score_main(
                     }
                     if (!pixel_light_dirty && cam_translated && (mat_id == 1u || mat_id == 4u)) {
                         pixel_light_dirty = true;
+                        local_max_light_urg = max(local_max_light_urg, 80u);
                     }
                 }
 
@@ -936,6 +951,7 @@ void tile_feeder_score_main(
     uint wave_softened = WaveActiveSum(local_softened);
     uint wave_max_age = WaveActiveMax(local_max_age);
     uint wave_max_blur = WaveActiveMax(local_max_blur);
+    uint wave_max_light_urg = WaveActiveMax(local_max_light_urg);
     if (WaveIsFirstLane()) {
         uint unused_prev;
         if (wave_dirty > 0u) InterlockedAdd(g_dirty_pixel_count, wave_dirty, unused_prev);
@@ -947,6 +963,7 @@ void tile_feeder_score_main(
         if (wave_softened > 0u) InterlockedAdd(g_softened_count, wave_softened, unused_prev);
         if (wave_max_age > 0u) InterlockedMax(g_max_age_in_tile, wave_max_age, unused_prev);
         if (wave_max_blur > 0u) InterlockedMax(g_max_blur_debt, wave_max_blur, unused_prev);
+        if (wave_max_light_urg > 0u) InterlockedMax(g_max_light_urgency, wave_max_light_urg, unused_prev);
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -1030,16 +1047,14 @@ void tile_feeder_score_main(
                     bucket = 0u;
                 } else if (has_uncached) {
                     bucket = 1u;
-                } else if (g_max_blur_debt >= 64u || g_max_age_in_tile >= 16u) {
+                } else if (g_max_blur_debt >= 64u || g_max_age_in_tile >= 8u) {
                     bucket = 2u;
-                } else if (g_max_blur_debt > 0u || g_max_age_in_tile >= 8u) {
+                } else if (g_max_blur_debt > 0u || g_max_light_urgency >= 110u || g_max_age_in_tile >= 4u) {
                     bucket = 3u;
-                } else if (g_max_age_in_tile >= 4u) {
+                } else if (g_max_light_urgency >= 40u || g_max_age_in_tile >= 2u) {
                     bucket = 4u;
-                } else if (g_max_age_in_tile >= 2u) {
-                    bucket = 5u;
                 } else if (g_max_age_in_tile >= 1u) {
-                    bucket = 6u;
+                    bucket = 5u;
                 } else {
                     bucket = 7u;
                 }
@@ -1106,7 +1121,9 @@ void tile_queue_admit_main(uint3 dispatch_thread_id : SV_DispatchThreadID) {
         return;
     }
 
-    uint2 coord = decode_morton_2d(dispatch_thread_id.x);
+    uint morton_mask = morton_limit - 1u;
+    uint frame_xor = ((policy_flags.w * 2654435761u) & morton_mask) & ~3u;
+    uint2 coord = decode_morton_2d(dispatch_thread_id.x ^ frame_xor);
     if (coord.x >= tiles_x || coord.y >= tiles_y) {
         return;
     }
@@ -1211,7 +1228,8 @@ void tile_execute_main(
 
             float3 to_hit = world_position - camera_position;
             float distance_travelled = length(to_hit);
-            float3 shaded = evaluate_pbr_shading(world_position, camera_position, distance_travelled, mat_id, ball_center, linear_view_depth);
+            float shadow_jitter = frac(52.9829189 * frac(dot(float2((float)px, (float)py), float2(0.06711056, 0.00583715))));
+            float3 shaded = evaluate_pbr_shading(world_position, camera_position, distance_travelled, mat_id, ball_center, linear_view_depth, shadow_jitter);
             if (load_iters > 0u) {
                 float3 n_stress = (load_kind == 1u) ? surface_normal(world_position, ball_center) : float3(0.0, 1.0, 0.0);
                 shaded += synthetic_stress_modulation(world_position, n_stress, ball_center, current_uv, load_iters, load_kind);

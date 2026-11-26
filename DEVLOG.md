@@ -1,5 +1,14 @@
 # Development log
 
+## v0.5.3 — Eliminate 8-bit light banding, shadow penumbra rings, and blocky tile-light seams
+
+- Eliminated gradient banding, shadow-edge stepping, and occasional blocky tile updates during moving-light sweeps (`shaders/present.hlsl`, `shaders/tile_uarch.hlsl`, `CMakeLists.txt`):
+  1. **1-LSB Triangular-PDF Output Dithering (`present.hlsl`)**: applied 2-tap Interleaved Gradient Noise TPDF dithering (`(dither_a - dither_b) / 255.0`) after sRGB encoding right before HUD compositing, eliminating 8-bit `R8G8B8A8_UNORM` quantization banding across dark walls, fog, and light falloffs.
+  2. **Smooth `C1` Windowed Falloff + Exact Radius Invalidation (`tile_uarch.hlsl`)**: upgraded `light0` and `light1` attenuation to `(1 - (d/r)^2)^2` reaching exact `0.0` with zero derivative at `r`, and matched `tile_feeder_score_main` invalidation to exact `1.0 × r` so receding lights never leave frozen outer rings.
+  3. **Jittered Smoothstep Shadow Penumbras**: added per-pixel IGN sub-step start jitter, lowered min march clamp (`0.015 m` / `0.018 m`), and applied Hermite `smoothstep` penumbra shaping to `trace_soft_shadow` and `trace_directional_soft_shadow`, removing shadow-edge marching bands.
+  4. **Light-Urgency Priority Stratification + XOR-Rotated Morton Admission**: added `g_max_light_urgency` (`0..255`) so the bright illumination core and moving shadow footprints take `bucket 3` (120 Hz every-frame updates, zero lag/blockiness), while faint outer falloff rotates fairly across `bucket 4–5` using a bijective per-frame XOR-rotated Morton index (`frame_xor & ~3u`) that preserves `2×2` cache locality while eliminating static quadrant seams.
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, and live `16×16` (`59.7%` cached) + `32×32` (`44.1%` cached, `F:0.41 E:0.18 P:0.03 ms`) `dynamic_light` captures on **NVIDIA RTX Spark N1X** showing smooth, band-free, block-free lighting and shadow gradients.
+
 ## v0.5.2 — Boost depth-aware motion blur to 13-tap cinematic shutter span (`present.hlsl`)
 
 - Restored pronounced, realistic photographic motion blur in `shaders/present.hlsl` (`CMakeLists.txt` `0.5.2`) while keeping full depth-bilateral silhouette protection and zero onion-skin ghosting:

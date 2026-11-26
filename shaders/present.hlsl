@@ -267,6 +267,9 @@ float4 pixel_main(VertexOutput input) : SV_Target {
         }
     }
     float3 output_color = pow(saturate(linear_scene), 1.0 / 2.2);
+    float dither_a = frac(52.9829189 * frac(dot(pixel_pos, float2(0.06711056, 0.00583715))));
+    float dither_b = frac(52.9829189 * frac(dot(pixel_pos + float2(17.0, 31.0), float2(0.06711056, 0.00583715))));
+    output_color = saturate(output_color + (dither_a - dither_b) * (1.0 / 255.0));
 
     float2 in_tile = float2((float)((uint)pixel_pos.x % tile_w), (float)((uint)pixel_pos.y % tile_h));
     bool on_tile_edge = (in_tile.x < 1.0) || (in_tile.y < 1.0);
