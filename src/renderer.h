@@ -70,6 +70,7 @@ struct RenderFrameConfig {
     bool pbr_enabled = true;
     bool light_inval_enabled = true;
     bool decoupled_light_enabled = true;
+    bool anchor_reproj_enabled = true;
     bool async_present_enabled = false;
     bool overlay_enabled = true;
     bool vsync_enabled = false;
@@ -101,13 +102,14 @@ public:
 private:
     static constexpr UINT swap_chain_buffer_count = 2;
     static constexpr UINT cache_slot_count = 3;
-    static constexpr UINT compute_descriptors_per_slot = 17;
+    static constexpr UINT anchor_slice_count = 16;
+    static constexpr UINT compute_descriptors_per_slot = 23;
     static constexpr UINT present_descriptors_per_slot = 3;
     static constexpr UINT max_tile_capacity = 262144;
     static constexpr UINT indirect_u32_count = 32;
     static constexpr UINT timestamps_per_frame = 5;
     static constexpr UINT paint_timestamps_count = 4;
-    static constexpr std::size_t tile_constant_stride = 512;
+    static constexpr std::size_t tile_constant_stride = 1536;
     static constexpr std::size_t present_constant_stride = 512;
     static constexpr std::size_t hud_constant_stride = 2560;
     static constexpr DWORD gpu_wait_timeout_ms = 5000;
@@ -206,7 +208,20 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, swap_chain_buffer_count> render_targets_;
     std::array<Microsoft::WRL::ComPtr<ID3D12CommandAllocator>, swap_chain_buffer_count> command_allocators_;
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> command_list_;
+    struct AnchorPoseEntry {
+        CameraBasis camera{};
+        std::uint32_t generation = 0;
+    };
+
     std::array<CacheSlot, cache_slot_count> cache_slots_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> anchor_color_array_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> anchor_depth_array_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> anchor_meta_array_;
+    D3D12_RESOURCE_STATES anchor_color_state_ = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_STATES anchor_depth_state_ = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_STATES anchor_meta_state_ = D3D12_RESOURCE_STATE_COMMON;
+    std::array<AnchorPoseEntry, anchor_slice_count> anchor_poses_{};
+    std::uint32_t anchor_gen_counter_ = 0;
     Microsoft::WRL::ComPtr<ID3D12Fence> fence_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> tile_root_signature_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> feeder_score_pipeline_;

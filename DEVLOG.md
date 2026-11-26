@@ -1,5 +1,22 @@
 # Development log
 
+## v0.9.1 — 1-Hop Authoritative Anchor-Pose Reprojection (`X` / `anchor_reproj`)
+
+- Eliminated chained multi-frame $t_{n-1} \to t_n$ fractional resampling blur during continuous camera motion (`shaders/tile_uarch.hlsl`, `src/renderer.h`, `src/renderer.cpp`, `src/runtime_state.h`, `src/main.cpp`, `src/cli.cpp`, `CMakeLists.txt`):
+  1. **16-Slice Authoritative Anchor Ring (`anchor_color_array_` `R10G10B10A2_UNORM`, `anchor_depth_array_` `R32_FLOAT`, `anchor_meta_array_` `R32_UINT`)**: written **only** by `tile_execute_main` on fresh `1×1` authoritative shading (never overwritten by reprojected pixels) into slice `anchor_gen & 15`, so newly shaded leading-edge tiles survive untouched for 15 consecutive frames (`125 ms` at `120 Hz`) without being overwritten by newly entering edges.
+  2. **16-Entry Camera Pose Table + Zero-Byte `vis` Tagging**: packed `anchor_slot` (`4` bits) + `has_anchor` (`1` bit) directly into `out_vis_uav` (`R32_UINT`, zero extra per-pixel cache memory) alongside a 16-entry `CameraBasis` + exact `uint32` generation ring inside `TileUarchConstants` (`1,408 B <= 1,536 B`).
+  3. **Magnification-Guarded 1-Hop Catmull-Rom Lookup (`tile_feeder_score_main`)**: when a cached pixel has a valid un-wrapped anchor (`< 16` frames old) with matching `(mat_id, gen)`, `< 3.5%` relative depth error, and magnification ratio within `(0.92, 1.05)` (preventing lower-res anchor stretch during forward walks while preserving 100% of pure pan/rotation hits), `tile_feeder_score_main` samples the pristine 0-hop `anchor_color_array` directly via silhouette-guarded 5-tap Catmull-Rom instead of chaining through `prev_color_texture`.
+  4. **Controls & CLI**: hotkey `X` and CLI `set <pid> anchor_reproj on|off` + `"anchor_reproj"` in `status` JSON.
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, clean D3D12 Debug Layer validation (`anchor_reproj=true` + `async_present=true`, `missed_deadlines=0`, `0` errors), and objective ground-truth PSNR measurements on **NVIDIA RTX Spark N1X** (`1280×720`, `16×16`, `18%` budget):
+  - **Direct A/B (`anchor_reproj off → on`, `blur=off`, step 45)**:
+    - `full_motion_4d`: whole **`38.94 → 39.73 dB` (`+0.79 dB`)**, leading **`37.65 → 38.84 dB` (`+1.18 dB`)**, `Feeder: 256 → 279 µs`.
+    - `pan_right`: whole **`39.30 → 39.63 dB` (`+0.33 dB`)**, leading **`38.00 → 38.47 dB` (`+0.47 dB`)** (un-clamped pan test hit `+1.00 dB` whole / `+1.51 dB` leading).
+    - `forward_foe`: whole **`35.24 → 35.41 dB` (`+0.17 dB`)**, center FOE **`38.76 → 41.65 dB` (`+2.89 dB`!)**.
+  - **Full Quality Harness (`scripts/run_quality_harness.py` vs. `v0.6.1` chained baseline)**:
+    - `pan_right` (`blur=off`): whole **`37.53 → 38.79 dB` (`+1.26 dB`)**, leading **`39.14 → 40.18 dB` (`+1.04 dB`)**, trailing **`36.11 → 37.85 dB` (`+1.74 dB`)**.
+    - `full_motion_4d` (`blur=off`): whole **`35.58 → 36.04 dB` (`+0.46 dB`)**, leading **`40.29 → 41.58 dB` (`+1.29 dB`)**, seam ratio **`1.015×`**.
+    - `slow_object`: **`51.13 dB`** (`seam=0.966×`); `dynamic_light`: **`56.94 dB`** (`seam=0.930×`).
+
 ## v0.9.0 — Block 9: Independent `HIGH`-priority async scanout queue, cooperative preemption time-sliced compute paint, 3-slot atomic publication, and 2-iteration parallax late camera warp (`N` / `async_present`)
 
 - Implemented **Block 9 (Independent Scanout Lane)** decoupling presentation frequency from shading completion (`src/renderer.h`, `src/renderer.cpp`, `shaders/tile_uarch.hlsl`, `shaders/present.hlsl`, `src/runtime_state.h`, `src/main.cpp`, `src/cli.cpp`, `CMakeLists.txt`):

@@ -90,6 +90,7 @@ public:
         bool pbr_enabled,
         bool light_inval_enabled,
         bool decoupled_light_enabled,
+        bool anchor_reproj_enabled,
         bool async_present_enabled,
         std::int64_t async_paint_count,
         std::int64_t async_reused_presents,
@@ -127,6 +128,7 @@ public:
         std::atomic_ref<std::int32_t>(state_->pbr_enabled).store(pbr_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->light_inval_enabled).store(light_inval_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->decoupled_light_enabled).store(decoupled_light_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->anchor_reproj_enabled).store(anchor_reproj_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->async_present_enabled).store(async_present_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int64_t>(state_->async_paint_count).store(async_paint_count, std::memory_order_release);
         std::atomic_ref<std::int64_t>(state_->async_reused_presents).store(async_reused_presents, std::memory_order_release);
@@ -427,6 +429,7 @@ struct AppContext {
     bool pbr_enabled = true;
     bool light_inval_enabled = true;
     bool decoupled_light_enabled = true;
+    bool anchor_reproj_enabled = true;
     bool async_present_enabled = false;
     std::int64_t async_paint_count = 0;
     std::int64_t async_reused_presents = 0;
@@ -604,6 +607,11 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 if (app->renderer) app->renderer->invalidate_cache();
                 return 0;
             }
+            if (wparam == 'X') {
+                app->anchor_reproj_enabled = !app->anchor_reproj_enabled;
+                if (app->renderer) app->renderer->invalidate_cache();
+                return 0;
+            }
             if (wparam == 'N') {
                 app->async_present_enabled = !app->async_present_enabled;
                 app->async_paint_count = 0;
@@ -750,6 +758,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     break;
                 case continuous_render_lab::ControlCommand::set_decoupled_light:
                     app->decoupled_light_enabled = (val != 0);
+                    if (app->renderer) app->renderer->invalidate_cache();
+                    break;
+                case continuous_render_lab::ControlCommand::set_anchor_reproj:
+                    app->anchor_reproj_enabled = (val != 0);
                     if (app->renderer) app->renderer->invalidate_cache();
                     break;
                 case continuous_render_lab::ControlCommand::set_async_present:
@@ -994,6 +1006,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             cfg.pbr_enabled = app.pbr_enabled;
             cfg.light_inval_enabled = app.light_inval_enabled;
             cfg.decoupled_light_enabled = app.decoupled_light_enabled;
+            cfg.anchor_reproj_enabled = app.anchor_reproj_enabled;
             cfg.async_present_enabled = app.calibrator.active ? false : app.async_present_enabled;
             cfg.overlay_enabled = app.overlay_enabled;
             cfg.vsync_enabled = app.vsync_enabled;
@@ -1129,6 +1142,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 app.pbr_enabled,
                 app.light_inval_enabled,
                 app.decoupled_light_enabled,
+                app.anchor_reproj_enabled,
                 app.async_present_enabled,
                 app.async_paint_count,
                 app.async_reused_presents,

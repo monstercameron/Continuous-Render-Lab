@@ -207,6 +207,7 @@ int command_status(std::uint32_t pid) {
         << ",\"pbr\":" << (std::atomic_ref<const std::int32_t>(s->pbr_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"light_inval\":" << (std::atomic_ref<const std::int32_t>(s->light_inval_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"decoupled_light\":" << (std::atomic_ref<const std::int32_t>(s->decoupled_light_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"anchor_reproj\":" << (std::atomic_ref<const std::int32_t>(s->anchor_reproj_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"async_scanout\":{\"enabled\":" << (std::atomic_ref<const std::int32_t>(s->async_present_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"paint_count\":" << std::atomic_ref<const std::int64_t>(s->async_paint_count).load(std::memory_order_acquire)
         << ",\"reused_presents\":" << std::atomic_ref<const std::int64_t>(s->async_reused_presents).load(std::memory_order_acquire)
@@ -359,6 +360,9 @@ int command_set(std::uint32_t pid, std::string_view key, std::string_view value)
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "decoupled_light") {
         cmd = continuous_render_lab::ControlCommand::set_decoupled_light;
+        encoded = (value == "on" || value == "1") ? 1 : 0;
+    } else if (key == "anchor_reproj") {
+        cmd = continuous_render_lab::ControlCommand::set_anchor_reproj;
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "async_present") {
         cmd = continuous_render_lab::ControlCommand::set_async_present;

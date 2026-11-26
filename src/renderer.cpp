@@ -36,6 +36,12 @@ struct TileUarchConstantsData {
     float prev_light0_pos_inval[4];
     float light1_pos_radius[4];
     float prev_light1_pos_pbr[4];
+    std::uint32_t anchor_ctrl[4];
+    std::uint32_t anchor_gen_table[4][4];
+    float anchor_pos_rcptany[16][4];
+    float anchor_right_rcptanx[16][4];
+    float anchor_up_unused[16][4];
+    float anchor_fwd_unused[16][4];
 };
 
 struct PresentConstantsData {
@@ -62,7 +68,7 @@ struct HudConstantsData {
     float hud_graph_samples[hud_graph_sample_count][4];
 };
 
-static_assert(sizeof(TileUarchConstantsData) <= 512);
+static_assert(sizeof(TileUarchConstantsData) <= 1536);
 static_assert(sizeof(PresentConstantsData) <= 512);
 static_assert(sizeof(HudConstantsData) <= 2560);
 
@@ -308,14 +314,14 @@ void Renderer::create_pipelines() {
 
     D3D12_DESCRIPTOR_RANGE srv_range{};
     srv_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srv_range.NumDescriptors = 8;
+    srv_range.NumDescriptors = 11;
     srv_range.BaseShaderRegister = 0;
 
     D3D12_DESCRIPTOR_RANGE uav_range{};
     uav_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-    uav_range.NumDescriptors = 9;
+    uav_range.NumDescriptors = 12;
     uav_range.BaseShaderRegister = 0;
-    uav_range.OffsetInDescriptorsFromTableStart = 8;
+    uav_range.OffsetInDescriptorsFromTableStart = 11;
 
     D3D12_DESCRIPTOR_RANGE compute_ranges[2] = {srv_range, uav_range};
 
@@ -909,6 +915,33 @@ void Renderer::create_cache_targets() {
         cache_slots_[i].static_nrm_state = D3D12_RESOURCE_STATE_COMMON;
     }
 
+    auto make_tex_array = [&](UINT width, UINT height, UINT slices, DXGI_FORMAT format) {
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = width;
+        desc.Height = height;
+        desc.DepthOrArraySize = static_cast<UINT16>(slices);
+        desc.MipLevels = 1;
+        desc.Format = format;
+        desc.SampleDesc.Count = 1;
+        desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        ComPtr<ID3D12Resource> resource;
+        check(
+            device_->CreateCommittedResource(&default_props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource)),
+            "Create anchor array target");
+        return resource;
+    };
+
+    anchor_color_array_ = make_tex_array(viewport_width_, viewport_height_, anchor_slice_count, DXGI_FORMAT_R10G10B10A2_UNORM);
+    anchor_depth_array_ = make_tex_array(viewport_width_, viewport_height_, anchor_slice_count, DXGI_FORMAT_R32_FLOAT);
+    anchor_meta_array_ = make_tex_array(viewport_width_, viewport_height_, anchor_slice_count, DXGI_FORMAT_R32_UINT);
+    anchor_color_state_ = D3D12_RESOURCE_STATE_COMMON;
+    anchor_depth_state_ = D3D12_RESOURCE_STATE_COMMON;
+    anchor_meta_state_ = D3D12_RESOURCE_STATE_COMMON;
+    anchor_poses_.fill(AnchorPoseEntry{});
+    anchor_gen_counter_ += 32u;
+
     auto create_tex_srv = [&](ID3D12Resource* res, DXGI_FORMAT fmt, D3D12_CPU_DESCRIPTOR_HANDLE handle) {
         D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
         srv.Format = fmt;
@@ -953,6 +986,14 @@ void Renderer::create_cache_targets() {
         device_->CreateShaderResourceView(res, &srv, handle);
     };
 
+    auto create_tex_array_uav = [&](ID3D12Resource* res, DXGI_FORMAT fmt, UINT slices, D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+        uav.Format = fmt;
+        uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+        uav.Texture2DArray.ArraySize = slices;
+        device_->CreateUnorderedAccessView(res, nullptr, &uav, handle);
+    };
+
     for (UINT write_slot = 0; write_slot < cache_slot_count; ++write_slot) {
         for (UINT read_slot = 0; read_slot < cache_slot_count; ++read_slot) {
             const UINT table_index = write_slot * cache_slot_count + read_slot;
@@ -975,6 +1016,12 @@ void Renderer::create_cache_targets() {
             h.ptr += srv_descriptor_stride_;
             create_tex_srv(cache_slots_[read_slot].static_nrm_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
             h.ptr += srv_descriptor_stride_;
+            create_tex_array_srv(anchor_color_array_.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, 1u, anchor_slice_count, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_array_srv(anchor_depth_array_.Get(), DXGI_FORMAT_R32_FLOAT, 1u, anchor_slice_count, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_array_srv(anchor_meta_array_.Get(), DXGI_FORMAT_R32_UINT, 1u, anchor_slice_count, h);
+            h.ptr += srv_descriptor_stride_;
 
             create_tex_uav(cache_slots_[write_slot].color_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
             h.ptr += srv_descriptor_stride_;
@@ -994,6 +1041,12 @@ void Renderer::create_cache_targets() {
             create_tex_uav(cache_slots_[write_slot].static_base_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
             h.ptr += srv_descriptor_stride_;
             create_tex_uav(cache_slots_[write_slot].static_nrm_target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_array_uav(anchor_color_array_.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, anchor_slice_count, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_array_uav(anchor_depth_array_.Get(), DXGI_FORMAT_R32_FLOAT, anchor_slice_count, h);
+            h.ptr += srv_descriptor_stride_;
+            create_tex_array_uav(anchor_meta_array_.Get(), DXGI_FORMAT_R32_UINT, anchor_slice_count, h);
         }
     }
 
@@ -1098,6 +1151,8 @@ void Renderer::flush() {
 void Renderer::invalidate_cache() {
     has_valid_cache_ = false;
     has_published_slot_ = false;
+    anchor_poses_.fill(AnchorPoseEntry{});
+    anchor_gen_counter_ += 32u;
 }
 
 void Renderer::resize(UINT width, UINT height) {
@@ -1412,6 +1467,47 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     tile_cb.prev_light1_pos_pbr[2] = config.snapshot.previous_ball_center.z;
     tile_cb.prev_light1_pos_pbr[3] = config.pbr_enabled ? 1.0f : 0.0f;
 
+    const bool starting_new_paint = !async_mode || (!paint_in_flight_ && !paint_slice_active_);
+    if (starting_new_paint) {
+        if (!use_prev) {
+            anchor_poses_.fill(AnchorPoseEntry{});
+            anchor_gen_counter_ += 32u;
+        }
+        anchor_gen_counter_ += 1u;
+        if (anchor_gen_counter_ == 0u || anchor_gen_counter_ > 0x0FFFFFF0u) {
+            anchor_poses_.fill(AnchorPoseEntry{});
+            anchor_gen_counter_ = 1u;
+        }
+        const UINT cur_anchor_slot = anchor_gen_counter_ & (anchor_slice_count - 1u);
+        anchor_poses_[cur_anchor_slot] = AnchorPoseEntry{cam, anchor_gen_counter_};
+    }
+    const UINT active_anchor_slot = anchor_gen_counter_ & (anchor_slice_count - 1u);
+    tile_cb.anchor_ctrl[0] = (config.anchor_reproj_enabled && config.cache_reuse_enabled) ? 1u : 0u;
+    tile_cb.anchor_ctrl[1] = anchor_gen_counter_;
+    tile_cb.anchor_ctrl[2] = active_anchor_slot;
+    tile_cb.anchor_ctrl[3] = 0u;
+    for (UINT i = 0u; i < anchor_slice_count; ++i) {
+        tile_cb.anchor_gen_table[i >> 2u][i & 3u] = anchor_poses_[i].generation;
+        const CameraBasis& ac = anchor_poses_[i].camera;
+        const float ac_tan_x = ac.tan_half_fov_y * aspect;
+        tile_cb.anchor_pos_rcptany[i][0] = ac.position.x;
+        tile_cb.anchor_pos_rcptany[i][1] = ac.position.y;
+        tile_cb.anchor_pos_rcptany[i][2] = ac.position.z;
+        tile_cb.anchor_pos_rcptany[i][3] = 1.0f / std::max(ac.tan_half_fov_y, 1e-4f);
+        tile_cb.anchor_right_rcptanx[i][0] = ac.right.x;
+        tile_cb.anchor_right_rcptanx[i][1] = ac.right.y;
+        tile_cb.anchor_right_rcptanx[i][2] = ac.right.z;
+        tile_cb.anchor_right_rcptanx[i][3] = 1.0f / std::max(ac_tan_x, 1e-4f);
+        tile_cb.anchor_up_unused[i][0] = ac.up.x;
+        tile_cb.anchor_up_unused[i][1] = ac.up.y;
+        tile_cb.anchor_up_unused[i][2] = ac.up.z;
+        tile_cb.anchor_up_unused[i][3] = 0.0f;
+        tile_cb.anchor_fwd_unused[i][0] = ac.forward.x;
+        tile_cb.anchor_fwd_unused[i][1] = ac.forward.y;
+        tile_cb.anchor_fwd_unused[i][2] = ac.forward.z;
+        tile_cb.anchor_fwd_unused[i][3] = 0.0f;
+    }
+
     std::memcpy(mapped_tile_constants_ + static_cast<std::size_t>(buffer_index) * tile_constant_stride, &tile_cb, sizeof(tile_cb));
 
     const std::uint64_t indirect_bytes = static_cast<std::uint64_t>(indirect_u32_count) * sizeof(std::uint32_t);
@@ -1435,7 +1531,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
                     cache_slots_[paint_write_slot_].static_base_target.Get(),
                     cache_slots_[paint_write_slot_].static_nrm_target.Get(),
                 };
-                D3D12_RESOURCE_BARRIER beg_b[7]{};
+                D3D12_RESOURCE_BARRIER beg_b[10]{};
                 for (int r = 0; r < 6; ++r) {
                     beg_b[r].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
                     beg_b[r].Transition.pResource = write_res[r];
@@ -1448,7 +1544,19 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
                 beg_b[6].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
                 beg_b[6].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
                 beg_b[6].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                paint_cmd_list_->ResourceBarrier(7, beg_b);
+                ID3D12Resource* anc_res[3] = {
+                    anchor_color_array_.Get(),
+                    anchor_depth_array_.Get(),
+                    anchor_meta_array_.Get(),
+                };
+                for (int a = 0; a < 3; ++a) {
+                    beg_b[7 + a].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    beg_b[7 + a].Transition.pResource = anc_res[a];
+                    beg_b[7 + a].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+                    beg_b[7 + a].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                    beg_b[7 + a].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                }
+                paint_cmd_list_->ResourceBarrier(10, beg_b);
 
                 if (paint_timestamp_frequency_ > 0 && paint_timestamp_heap_) {
                     paint_cmd_list_->EndQuery(paint_timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2u);
@@ -1498,7 +1606,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
                     ind_after = D3D12_RESOURCE_STATE_COPY_SOURCE;
                 }
 
-                D3D12_RESOURCE_BARRIER end_b[7]{};
+                D3D12_RESOURCE_BARRIER end_b[10]{};
                 for (int r = 0; r < 6; ++r) {
                     end_b[r].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
                     end_b[r].Transition.pResource = write_res[r];
@@ -1511,7 +1619,14 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
                 end_b[6].Transition.StateBefore = ind_after;
                 end_b[6].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
                 end_b[6].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                paint_cmd_list_->ResourceBarrier(7, end_b);
+                for (int a = 0; a < 3; ++a) {
+                    end_b[7 + a].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    end_b[7 + a].Transition.pResource = anc_res[a];
+                    end_b[7 + a].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                    end_b[7 + a].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+                    end_b[7 + a].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                }
+                paint_cmd_list_->ResourceBarrier(10, end_b);
 
                 check(paint_cmd_list_->Close(), "Close paint slice cmdlist");
                 ID3D12CommandList* p_lists[] = {paint_cmd_list_.Get()};
@@ -1555,7 +1670,12 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
                     cache_slots_[next_write].static_base_target.Get(),
                     cache_slots_[next_write].static_nrm_target.Get(),
                 };
-                D3D12_RESOURCE_BARRIER beg_b[7]{};
+                ID3D12Resource* anc_res[3] = {
+                    anchor_color_array_.Get(),
+                    anchor_depth_array_.Get(),
+                    anchor_meta_array_.Get(),
+                };
+                D3D12_RESOURCE_BARRIER beg_b[10]{};
                 for (int r = 0; r < 6; ++r) {
                     beg_b[r].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
                     beg_b[r].Transition.pResource = write_res[r];
@@ -1568,7 +1688,14 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
                 beg_b[6].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
                 beg_b[6].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
                 beg_b[6].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                paint_cmd_list_->ResourceBarrier(7, beg_b);
+                for (int a = 0; a < 3; ++a) {
+                    beg_b[7 + a].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    beg_b[7 + a].Transition.pResource = anc_res[a];
+                    beg_b[7 + a].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+                    beg_b[7 + a].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                    beg_b[7 + a].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                }
+                paint_cmd_list_->ResourceBarrier(10, beg_b);
 
                 paint_cmd_list_->CopyBufferRegion(tile_indirect_args_uav_.Get(), 0, tile_indirect_args_init_upload_.Get(), 0, indirect_bytes);
                 D3D12_RESOURCE_BARRIER ind_to_uav{};
@@ -1611,6 +1738,16 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
                 if (paint_timestamp_frequency_ > 0 && paint_timestamp_heap_) {
                     paint_cmd_list_->EndQuery(paint_timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2u);
                 }
+
+                D3D12_RESOURCE_BARRIER anc_to_uav[3]{};
+                for (int a = 0; a < 3; ++a) {
+                    anc_to_uav[a].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    anc_to_uav[a].Transition.pResource = anc_res[a];
+                    anc_to_uav[a].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                    anc_to_uav[a].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                    anc_to_uav[a].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                }
+                paint_cmd_list_->ResourceBarrier(3, anc_to_uav);
 
                 if (use_slicing) {
                     const std::uint32_t slice_consts[2] = {0u, 1u};
@@ -1665,7 +1802,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
                 paint_cmd_list_->ResourceBarrier(1, &stats_src);
                 paint_cmd_list_->CopyBufferRegion(paint_stats_readback_.Get(), 0, tile_indirect_args_uav_.Get(), 0, indirect_bytes);
 
-                D3D12_RESOURCE_BARRIER end_b[8]{};
+                D3D12_RESOURCE_BARRIER end_b[11]{};
                 for (int r = 0; r < 6; ++r) {
                     end_b[r].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
                     end_b[r].Transition.pResource = write_res[r];
@@ -1678,14 +1815,21 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
                 end_b[6].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
                 end_b[6].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
                 end_b[6].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                UINT end_count = 7u;
+                for (int a = 0; a < 3; ++a) {
+                    end_b[7 + a].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    end_b[7 + a].Transition.pResource = anc_res[a];
+                    end_b[7 + a].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                    end_b[7 + a].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+                    end_b[7 + a].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                }
+                UINT end_count = 10u;
                 if (!use_slicing) {
-                    end_b[7].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-                    end_b[7].Transition.pResource = tile_dispatch_args_buffer_.Get();
-                    end_b[7].Transition.StateBefore = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
-                    end_b[7].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
-                    end_b[7].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                    end_count = 8u;
+                    end_b[10].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    end_b[10].Transition.pResource = tile_dispatch_args_buffer_.Get();
+                    end_b[10].Transition.StateBefore = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+                    end_b[10].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+                    end_b[10].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                    end_count = 11u;
                 }
                 paint_cmd_list_->ResourceBarrier(end_count, end_b);
 
@@ -1830,6 +1974,9 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
         transition_resource(command_list_.Get(), cache_slots_[read_slot].tile_dir_target.Get(), cache_slots_[read_slot].tile_dir_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         transition_resource(command_list_.Get(), cache_slots_[read_slot].static_base_target.Get(), cache_slots_[read_slot].static_base_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         transition_resource(command_list_.Get(), cache_slots_[read_slot].static_nrm_target.Get(), cache_slots_[read_slot].static_nrm_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        transition_resource(command_list_.Get(), anchor_color_array_.Get(), anchor_color_state_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        transition_resource(command_list_.Get(), anchor_depth_array_.Get(), anchor_depth_state_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        transition_resource(command_list_.Get(), anchor_meta_array_.Get(), anchor_meta_state_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
         transition_resource(command_list_.Get(), cache_slots_[write_slot].color_target.Get(), cache_slots_[write_slot].color_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         transition_resource(command_list_.Get(), cache_slots_[write_slot].depth_target.Get(), cache_slots_[write_slot].depth_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -1882,6 +2029,9 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
         command_list_->CopyBufferRegion(tile_dispatch_args_buffer_.Get(), 0, tile_indirect_args_uav_.Get(), 0, sizeof(D3D12_DISPATCH_ARGUMENTS));
         transition_resource(command_list_.Get(), tile_dispatch_args_buffer_.Get(), dispatch_args_state_, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
         transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transition_resource(command_list_.Get(), anchor_color_array_.Get(), anchor_color_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transition_resource(command_list_.Get(), anchor_depth_array_.Get(), anchor_depth_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transition_resource(command_list_.Get(), anchor_meta_array_.Get(), anchor_meta_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
         const std::uint32_t zero_slice[2] = {0u, 0u};
         command_list_->SetComputeRoot32BitConstants(2, 2, zero_slice, 0);
@@ -1903,6 +2053,9 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
 
         transition_resource(command_list_.Get(), tile_indirect_args_uav_.Get(), indirect_args_state_, D3D12_RESOURCE_STATE_COMMON);
         transition_resource(command_list_.Get(), tile_dispatch_args_buffer_.Get(), dispatch_args_state_, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), anchor_color_array_.Get(), anchor_color_state_, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), anchor_depth_array_.Get(), anchor_depth_state_, D3D12_RESOURCE_STATE_COMMON);
+        transition_resource(command_list_.Get(), anchor_meta_array_.Get(), anchor_meta_state_, D3D12_RESOURCE_STATE_COMMON);
         transition_resource(command_list_.Get(), cache_slots_[read_slot].color_target.Get(), cache_slots_[read_slot].color_state, D3D12_RESOURCE_STATE_COMMON);
         transition_resource(command_list_.Get(), cache_slots_[read_slot].depth_target.Get(), cache_slots_[read_slot].depth_state, D3D12_RESOURCE_STATE_COMMON);
         transition_resource(command_list_.Get(), cache_slots_[read_slot].vis_target.Get(), cache_slots_[read_slot].vis_state, D3D12_RESOURCE_STATE_COMMON);
