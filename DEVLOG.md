@@ -1,5 +1,16 @@
 # Development log
 
+## v0.4.1 — Fix priority starvation (age-escalated fair bucket scheduling) and PBR mip-4 coarse seeding
+
+- Fixed stale coarse tile blocks observed after movement under `32×32` tiles and `18%` budget (`shaders/tile_uarch.hlsl`, `CMakeLists.txt`):
+  1. **Anti-Starvation Priority Tiering (`bucket 0..7`)**: previously, continuous moving-light updates in the center of the screen re-dirtied the same `~18%` of tiles into `bucket 0–1` every frame, permanently starving uncached (`age == 255`) outer/left-wall tiles and even partially evicting tiles on the moving sphere. Now uncached `age == 255` tiles strictly own `bucket 0–1` (moving objects/center in `bucket 0`, outer uncached in `bucket 1`, clearing all coarse blocks within 1–5 frames after any movement), post-motion resampled blurry tiles occupy `bucket 2–3`, and incremental light-dirty tiles (`pixel_light_dirty` no longer inflates `blur_debt`) climb a logarithmic `g_max_age_in_tile` staircase (`0 → 1 → 2 → 4 → 8 → 16` across `bucket 7 → 2`) so every deferred tile rotates fairly with strictly bounded max age and zero Morton-order livelock.
+  2. **PBR Mip-4 Coarse Fallback Seeding**: replaced flat `fallback_surface_color` inside `tile_feeder_score_main`'s coarse fallback with a cheap mip-4 fetch from `pbr_albedo_array` + matching tonemap curve so transient 1-frame coarse tiles blend seamlessly with surrounding PBR bricks, wet slate, and hazard metal.
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, and live `32×32` `18%` budget transitions on **NVIDIA RTX Spark N1X** (`1280×720`, `120 Hz`, `PBR:ON`, `LINV:ON`):
+  - `full_motion_4d` (`32×32`): `shaded=165, cached=10, coarse=492, starved=253`.
+  - Transition to `manual` (camera still, moving sphere + moving `light0` active): clears immediately to `coarse=0, starved=0, cached=680–687 / 920` (`74%` cached vs. `6.1%` before fix), with `evicted=68–75` rotating cleanly across `232–239` light-invalidated tiles.
+  - Transition to `slow_object`: `coarse=0, evicted=0, cached=829 / 920` (`90.1%`).
+  - `dynamic_light` (`18%` budget): `coarse=0, cached=515 / 920, light_inv=405, evicted=240` (zero stale coarse blocks).
+
 ## v0.4.0 — Tile-based Cook-Torrance GGX PBR lighting, 512×512×4 mipmapped D3D12 Texture2DArray materials, dynamic soft shadows, and per-tile light/specular invalidation
 
 - Upgraded the Tile µarch execution kernel (`shaders/tile_uarch.hlsl`, `src/renderer.h`, `src/renderer.cpp`, `src/simulation.h`, `src/main.cpp`, `src/cli.cpp`, `src/runtime_state.h`) to real tile-based PBR shading and hardware texture filtering:

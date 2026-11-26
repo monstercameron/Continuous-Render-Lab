@@ -660,9 +660,6 @@ void tile_feeder_score_main(
                         if (apply_velocity_blur) {
                             added_debt = max(added_debt, 64u);
                         }
-                        if (pixel_light_dirty) {
-                            added_debt = max(added_debt, 96u);
-                        }
                         pixel_blur_debt = min(prev_blur + added_debt, 255u);
                         if (pixel_blur_debt > 0u) {
                             local_softened += 1u;
@@ -712,11 +709,26 @@ void tile_feeder_score_main(
                 uint cell_y = min((ly * coarse_cells_y) / tile_h, 3u);
                 uint cell_idx = cell_y * 4u + cell_x;
                 if ((lx % max(tile_w / coarse_cells_x, 1u)) == 0u && (ly % max(tile_h / coarse_cells_y, 1u)) == 0u) {
-                    float3 n_coarse = surface_normal(world_position, ball_center);
-                    float l_coarse = 0.35 + 0.65 * saturate(dot(n_coarse, float3(-0.392232, 0.784465, -0.490290)));
-                    float3 c_coarse = fallback_surface_color(world_position, material, ball_center) * l_coarse;
-                    c_coarse = lerp(c_coarse, float3(0.06, 0.09, 0.12), saturate(distance_travelled * (1.0 / 52.0)));
-                    g_coarse_block_color[cell_idx] = max(c_coarse, 0.0);
+                    if (mat_id == 7u) {
+                        g_coarse_block_color[cell_idx] = float3(1.0, 0.85, 0.45);
+                    } else {
+                        float3 n_coarse = surface_normal(world_position, ball_center);
+                        float l_coarse = 0.28 + 0.62 * saturate(dot(n_coarse, float3(-0.392232, 0.784465, -0.490290)));
+                        float3 base_alb = fallback_surface_color(world_position, material, ball_center);
+                        if (prev_light1_pos_pbr.w > 0.5) {
+                            float2 c_uv;
+                            float c_slice;
+                            float3 c_t;
+                            float3 c_b;
+                            float c_scale;
+                            compute_surface_uv_tbn(world_position, n_coarse, mat_id, ball_center, c_uv, c_slice, c_t, c_b, c_scale);
+                            base_alb = pow(saturate(pbr_albedo_array.SampleLevel(aniso_wrap_sampler, float3(c_uv, c_slice), 4.0).rgb), 2.2);
+                        }
+                        float3 c_coarse = base_alb * l_coarse;
+                        c_coarse = lerp(c_coarse, float3(0.06, 0.09, 0.12), saturate(distance_travelled * (1.0 / 52.0)));
+                        c_coarse = c_coarse / (1.0 + c_coarse * 0.65);
+                        g_coarse_block_color[cell_idx] = max(c_coarse, 0.0);
+                    }
                     g_coarse_block_mat[cell_idx] = mat_id;
                 }
             }
@@ -845,13 +857,40 @@ void tile_feeder_score_main(
         uint bucket = 7u;
 
         if (wants_full_shade) {
-            bucket = min(7u, 7u - (p8 >> 5u));
-            if (g_moving_count > 0u && !full_camera_moving) {
-                bucket = 0u;
-            } else if (full_camera_moving && leading_alignment > 0.55 && g_uncached_count > 0u) {
-                bucket = 0u;
+            bool has_uncached = (g_uncached_count > 0u);
+            bool has_moving = (g_moving_count > 0u);
+            if (!full_camera_moving) {
+                if (has_uncached && (has_moving || dim_gaze > 0.55)) {
+                    bucket = 0u;
+                } else if (has_uncached) {
+                    bucket = 1u;
+                } else if (g_max_blur_debt >= 64u || g_max_age_in_tile >= 16u) {
+                    bucket = 2u;
+                } else if (g_max_blur_debt > 0u || g_max_age_in_tile >= 8u) {
+                    bucket = 3u;
+                } else if (g_max_age_in_tile >= 4u) {
+                    bucket = 4u;
+                } else if (g_max_age_in_tile >= 2u) {
+                    bucket = 5u;
+                } else if (g_max_age_in_tile >= 1u) {
+                    bucket = 6u;
+                } else {
+                    bucket = 7u;
+                }
+            } else {
+                if (has_uncached && leading_alignment > 0.35) {
+                    bucket = 0u;
+                } else if (has_uncached) {
+                    bucket = 1u;
+                } else if (leading_alignment > 0.35 && (decel_boost > 0.08 || g_max_age_in_tile >= 2u)) {
+                    bucket = 2u;
+                } else if (g_max_age_in_tile >= 5u) {
+                    bucket = 3u;
+                } else {
+                    bucket = min(7u, max(4u, 7u - (p8 >> 6u)));
+                }
             }
-            bool is_leading = full_camera_moving ? (leading_alignment > 0.25) : (g_dirty_pixel_count > 0u);
+            bool is_leading = full_camera_moving ? (leading_alignment > 0.25) : (has_uncached || g_dirty_pixel_count > 0u);
             tile_candidate_meta_uav[tile_id] = 0x80000000u | (bucket << 24u) | (p8 << 16u) | (is_leading ? 1u : 0u);
             tile_indirect_args_uav.InterlockedAdd(64u + bucket * 4u, 1u, unused_val);
             tile_state = 1u;
