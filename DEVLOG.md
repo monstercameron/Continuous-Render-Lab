@@ -1,5 +1,18 @@
 # Development log
 
+## v0.9.2 — Fix close-to-sphere shadow, contact-AO, and moving-object occlusion/block artifacts
+
+- Fixed four coupled artifacts that appeared when standing close to the moving cyan sphere at low tile budgets (`shaders/tile_uarch.hlsl`, `CMakeLists.txt`):
+  1. **Unconditional Moving-Sphere Shadow & Contact-AO Invalidation**: removed the `else if (!pixel_light_dirty)` short-circuit that previously skipped `pixel_key_shadow_dirty` for every surface within `3.2 m` of `light1` (causing frozen skylight shadows on nearby brick walls/pillars and frozen SDF contact AO under the sphere when `decoupled_light` reused `static_nrm_target.a` / `prev_key_tag`). Contact AO is now invalidated unconditionally within `2.2 m` of the moving sphere, and both skylight and `light0` shadow cylinders cast by the sphere are checked unconditionally.
+  2. **Motion-Compensated Reprojection for Moving Objects (`mat_id == 5u`)**: stopped discarding valid motion-compensated sphere reprojections (`!pixel_moving` previously forced every sphere pixel to `age = 255` flat mip-2 fallback and flooded `bucket 0`, producing rectangular seams across the sphere and starving nearby floor/wall shadow tiles whenever the sphere exceeded the `18%` tile budget). Validly reprojected sphere pixels now keep glossy PBR history (`age` `1..254`, `cache_hit = false`), reserving `bucket 0` strictly for the thin newly disoccluded silhouette rim.
+  3. **Cyan `light1` Illumination in `age == 255` Disocclusion Fallback**: added `C1`-windowed `light1` contribution to the fast per-pixel disocclusion fallback so 1-frame newly revealed floor/pillar pixels right behind the sphere match surrounding cyan illumination seamlessly.
+  4. **Fair Age-First Bucket Stratification**: aligned moving-object reprojection with the logarithmic `g_max_age_in_tile` staircase (`age >= 6 → bucket 2`, `age >= 3 → bucket 3`, `age >= 2 → bucket 4`, `age >= 1 → bucket 5`) so sphere surfaces and adjacent shadows share bandwidth smoothly with zero starvation.
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, close-up sphere captures, and full `scripts/run_quality_harness.py` regression sweep on **NVIDIA RTX Spark N1X** (`1280×720`, `16×16`, `18%` budget):
+  - `slow_object`: jumped **`51.13 → 54.41 dB` (`+3.28 dB`)**, seam `1.032×`.
+  - `pan_right` (`blur=off`): leading jumped **`40.18 → 43.32 dB` (`+3.14 dB`)**, seam improved **`1.119× → 1.058×`**.
+  - `full_motion_4d` (`blur=off`): leading jumped **`41.58 → 43.55 dB` (`+1.97 dB`)**, seam **`1.002×`** (zero visible tile seam).
+  - `forward_foe` (`blur=off`): center FOE jumped **`38.72 → 39.33 dB` (`+0.61 dB`)**, close-up sphere & surrounding floor/wall/pillar verified completely free of block seams and ghost shadows.
+
 ## v0.9.1 — 1-Hop Authoritative Anchor-Pose Reprojection (`X` / `anchor_reproj`)
 
 - Eliminated chained multi-frame $t_{n-1} \to t_n$ fractional resampling blur during continuous camera motion (`shaders/tile_uarch.hlsl`, `src/renderer.h`, `src/renderer.cpp`, `src/runtime_state.h`, `src/main.cpp`, `src/cli.cpp`, `CMakeLists.txt`):

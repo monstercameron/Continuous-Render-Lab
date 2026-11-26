@@ -934,34 +934,35 @@ void tile_feeder_score_main(
                             pixel_light_dirty = true;
                             float win1 = saturate(1.0 - d1_min_sq / max(r1_sq, 1e-4));
                             local_max_light_urg = max(local_max_light_urg, (uint)(win1 * win1 * 235.0));
-                        } else if (!pixel_light_dirty) {
-                            float3 key_dir = float3(-0.45966, 0.77942, -0.41969);
-                            float3 to_b0 = ball_center - world_position;
-                            float proj0 = dot(to_b0, key_dir);
-                            float3 perp0 = to_b0 - key_dir * proj0;
-                            float3 to_b1 = previous_ball_center_unused.xyz - world_position;
-                            float proj1 = dot(to_b1, key_dir);
-                            float3 perp1 = to_b1 - key_dir * proj1;
-                            if ((proj0 > 0.0 && dot(perp0, perp0) < 1.25) || (proj1 > 0.0 && dot(perp1, perp1) < 1.25)) {
+                        }
+                        if (d1_min_sq < 4.84) {
+                            pixel_key_shadow_dirty = true;
+                        }
+                        float3 key_dir = float3(-0.45966, 0.77942, -0.41969);
+                        float3 to_b0 = ball_center - world_position;
+                        float proj0 = dot(to_b0, key_dir);
+                        float3 perp0 = to_b0 - key_dir * proj0;
+                        float3 to_b1 = previous_ball_center_unused.xyz - world_position;
+                        float proj1 = dot(to_b1, key_dir);
+                        float3 perp1 = to_b1 - key_dir * proj1;
+                        if ((proj0 > 0.0 && dot(perp0, perp0) < 1.35) || (proj1 > 0.0 && dot(perp1, perp1) < 1.35)) {
+                            pixel_light_dirty = true;
+                            pixel_key_shadow_dirty = true;
+                            local_max_light_urg = max(local_max_light_urg, 240u);
+                        }
+                        float3 to_l0 = light0_pos_radius.xyz - world_position;
+                        float l0_d2 = dot(to_l0, to_l0);
+                        if (l0_d2 < r0_sq && l0_d2 > 1e-4) {
+                            float l0_inv_d = rsqrt(l0_d2);
+                            float3 l0_dir = to_l0 * l0_inv_d;
+                            float l0_dist = l0_d2 * l0_inv_d;
+                            float p0 = dot(to_b0, l0_dir);
+                            float3 q0 = to_b0 - l0_dir * p0;
+                            float p1 = dot(to_b1, l0_dir);
+                            float3 q1 = to_b1 - l0_dir * p1;
+                            if ((p0 > 0.0 && p0 < l0_dist && dot(q0, q0) < 1.35) || (p1 > 0.0 && p1 < l0_dist && dot(q1, q1) < 1.35)) {
                                 pixel_light_dirty = true;
-                                pixel_key_shadow_dirty = true;
                                 local_max_light_urg = max(local_max_light_urg, 240u);
-                            } else {
-                                float3 to_l0 = light0_pos_radius.xyz - world_position;
-                                float l0_d2 = dot(to_l0, to_l0);
-                                if (l0_d2 < r0_sq && l0_d2 > 1e-4) {
-                                    float l0_inv_d = rsqrt(l0_d2);
-                                    float3 l0_dir = to_l0 * l0_inv_d;
-                                    float l0_dist = l0_d2 * l0_inv_d;
-                                    float p0 = dot(to_b0, l0_dir);
-                                    float3 q0 = to_b0 - l0_dir * p0;
-                                    float p1 = dot(to_b1, l0_dir);
-                                    float3 q1 = to_b1 - l0_dir * p1;
-                                    if ((p0 > 0.0 && p0 < l0_dist && dot(q0, q0) < 1.35) || (p1 > 0.0 && p1 < l0_dist && dot(q1, q1) < 1.35)) {
-                                        pixel_light_dirty = true;
-                                        local_max_light_urg = max(local_max_light_urg, 240u);
-                                    }
-                                }
                             }
                         }
                     }
@@ -991,16 +992,16 @@ void tile_feeder_score_main(
                     bool prev_authoritative = prev_age < 255u;
 
                     float rel_z_err = abs(prev_z - expected_prev_z) / max(expected_prev_z, 0.25);
-                    bool depth_match = rel_z_err < 0.035;
+                    bool depth_match = rel_z_err < (pixel_moving ? 0.065 : 0.035);
                     bool mat_match = (prev_mat == mat_id);
-                    if (depth_match && mat_match && !pixel_moving && prev_authoritative) {
+                    if (depth_match && mat_match && prev_authoritative) {
                         float2 uv_shift_px = abs((previous_uv - current_uv) * viewport_size);
                         bool resampled = (uv_shift_px.x > 0.08) || (uv_shift_px.y > 0.08);
                         bool used_anchor_1hop = false;
-                        pixel_anchor_slot = prev_anchor_slot;
-                        pixel_has_anchor = prev_has_anchor;
+                        pixel_anchor_slot = pixel_moving ? 0u : prev_anchor_slot;
+                        pixel_has_anchor = pixel_moving ? false : prev_has_anchor;
 
-                        if (anchor_reproj_enabled && prev_has_anchor && resampled) {
+                        if (anchor_reproj_enabled && !pixel_moving && prev_has_anchor && resampled) {
                             uint a_gen = get_anchor_gen(prev_anchor_slot);
                             if (a_gen > 0u && a_gen < cur_anchor_gen && (cur_anchor_gen - a_gen) < 16u) {
                                 float2 anchor_uv;
@@ -1077,7 +1078,7 @@ void tile_feeder_score_main(
                                 }
                             } else {
                                 cached_color = prev_color_texture.Load(int3(prev_coord, 0)).rgb;
-                                if (decoupled_light_enabled && !pixel_key_shadow_dirty && prev_key_tag > 0u) {
+                                if (!pixel_moving && decoupled_light_enabled && !pixel_key_shadow_dirty && prev_key_tag > 0u) {
                                     out_static_base_uav[uint2(px, py)] = prev_static_base_texture.Load(int3(prev_coord, 0));
                                     out_static_nrm_uav[uint2(px, py)] = prev_static_nrm_texture.Load(int3(prev_coord, 0));
                                     pixel_key_tag = prev_key_tag;
@@ -1085,16 +1086,16 @@ void tile_feeder_score_main(
                             }
                         }
                         pixel_age = min(prev_age + 1u, 254u);
-                        uint added_debt = (resampled && !used_anchor_1hop) ? max(16u, min(96u, (uint)(length(uv_shift_px) * 12.0))) : 0u;
+                        uint added_debt = (resampled && !used_anchor_1hop && !pixel_moving) ? max(16u, min(96u, (uint)(length(uv_shift_px) * 12.0))) : 0u;
                         if (apply_velocity_blur) {
                             added_debt = max(added_debt, 64u);
                         }
-                        pixel_blur_debt = used_anchor_1hop ? max(prev_blur, apply_velocity_blur ? 64u : 0u) : min(prev_blur + added_debt, 255u);
+                        pixel_blur_debt = (used_anchor_1hop || pixel_moving) ? max(prev_blur, apply_velocity_blur ? 64u : 0u) : min(prev_blur + added_debt, 255u);
                         if (pixel_blur_debt > 0u) {
                             local_softened += 1u;
                             local_max_blur = max(local_max_blur, pixel_blur_debt);
                         }
-                        if (pixel_light_dirty || (!full_camera_moving && pixel_blur_debt > 0u)) {
+                        if (pixel_moving || pixel_light_dirty || (!full_camera_moving && pixel_blur_debt > 0u)) {
                             cache_hit = false;
                         } else {
                             cache_hit = true;
@@ -1159,9 +1160,24 @@ void tile_feeder_score_main(
                         float r0_sq = light0_pos_radius.w * light0_pos_radius.w;
                         if (l0_dist_sq < r0_sq) {
                             float l0_dist = sqrt(max(l0_dist_sq, 1e-4));
-                            float l0_fall = saturate(1.0 - l0_dist / light0_pos_radius.w);
+                            float r0_n = saturate(l0_dist / light0_pos_radius.w);
+                            float w0 = saturate(1.0 - r0_n * r0_n);
+                            float l0_atten = (w0 * w0 * 10.0) / (0.38 + l0_dist_sq * 0.36);
                             float l0_ndotl = saturate(dot(n_fb, l0_vec / l0_dist));
-                            light_sum += base_alb * float3(1.6, 1.05, 0.45) * (l0_ndotl * l0_fall * l0_fall * 0.75);
+                            light_sum += base_alb * float3(1.0, 0.65, 0.26) * (l0_ndotl * l0_atten);
+                        }
+                        if (mat_id != 5u) {
+                            float3 l1_vec = light1_pos_radius.xyz - world_position;
+                            float l1_dist_sq = dot(l1_vec, l1_vec);
+                            float r1_sq = light1_pos_radius.w * light1_pos_radius.w;
+                            if (l1_dist_sq < r1_sq) {
+                                float l1_dist = sqrt(max(l1_dist_sq, 1e-4));
+                                float r1_n = saturate(l1_dist / light1_pos_radius.w);
+                                float w1 = saturate(1.0 - r1_n * r1_n);
+                                float l1_atten = (w1 * w1 * 5.0) / (0.38 + l1_dist_sq * 0.48);
+                                float l1_ndotl = saturate(dot(n_fb, l1_vec / l1_dist));
+                                light_sum += base_alb * float3(0.18, 0.84, 1.0) * (l1_ndotl * l1_atten);
+                            }
                         }
                         light_sum = lerp(light_sum, float3(0.032, 0.050, 0.072), saturate(distance_travelled * (1.0 / 54.0)));
                         cached_color = aces_tonemap(light_sum);
@@ -1281,11 +1297,11 @@ void tile_feeder_score_main(
                     bucket = 0u;
                 } else if (has_uncached) {
                     bucket = 1u;
-                } else if (g_max_blur_debt >= 64u || g_max_age_in_tile >= 8u) {
+                } else if (g_max_blur_debt >= 64u || g_max_age_in_tile >= 6u) {
                     bucket = 2u;
-                } else if (g_max_blur_debt > 0u || g_max_light_urgency >= 110u || g_max_age_in_tile >= 4u) {
+                } else if (g_max_blur_debt > 0u || g_max_age_in_tile >= 3u || g_max_light_urgency >= 180u) {
                     bucket = 3u;
-                } else if (g_max_light_urgency >= 40u || g_max_age_in_tile >= 2u) {
+                } else if (g_max_age_in_tile >= 2u || g_max_light_urgency >= 60u) {
                     bucket = 4u;
                 } else if (g_max_age_in_tile >= 1u) {
                     bucket = 5u;
