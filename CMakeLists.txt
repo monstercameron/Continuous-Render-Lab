@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ContinuousRenderLab VERSION 0.1.1 LANGUAGES CXX)
+project(ContinuousRenderLab VERSION 0.2.0 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "Continuous Render Lab currently requires Windows and Direct3D 12.")
@@ -36,6 +36,7 @@ endif()
 
 add_executable(continuous_render_lab WIN32
     src/main.cpp
+    src/renderer.cpp
 )
 add_executable(continuous_render_cli
     src/cli.cpp
@@ -94,8 +95,11 @@ function(add_dxc_shader OUT_VAR SOURCE_FILE ENTRY_POINT PROFILE OUTPUT_NAME)
 endfunction()
 
 set(COMPILED_SHADERS)
-add_dxc_shader(COMPILED_SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/passthrough.hlsl" vertex_main vs_6_0 passthrough_vs.cso)
-add_dxc_shader(COMPILED_SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/passthrough.hlsl" pixel_main ps_6_0 passthrough_ps.cso)
+add_dxc_shader(COMPILED_SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/tile_uarch.hlsl" tile_feeder_score_main cs_6_0 tile_feeder_score_cs.cso)
+add_dxc_shader(COMPILED_SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/tile_uarch.hlsl" tile_queue_admit_main cs_6_0 tile_queue_admit_cs.cso)
+add_dxc_shader(COMPILED_SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/tile_uarch.hlsl" tile_execute_main cs_6_0 tile_execute_cs.cso)
+add_dxc_shader(COMPILED_SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.hlsl" vertex_main vs_6_0 present_vs.cso)
+add_dxc_shader(COMPILED_SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.hlsl" pixel_main ps_6_0 present_ps.cso)
 
 add_custom_target(continuous_render_shaders ALL DEPENDS ${COMPILED_SHADERS})
 add_dependencies(continuous_render_lab continuous_render_shaders)

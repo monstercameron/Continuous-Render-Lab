@@ -1,36 +1,45 @@
 # Continuous Render Lab
 
-A Direct3D 12 rendering experiment investigating **display-driven, asynchronous, persistent temporal rendering** modeled on human visual persistence: reusing unchanged regions on small moves, focusing shading throughput on changed tiles and the **leading edge of motion**, and falling back gracefully to a coherent coarse average/blur on large high-velocity moves until the camera stabilizes.
+A Direct3D 12 rendering experiment investigating **display-driven, asynchronous, persistent temporal rendering** modeled on human visual persistence: reusing unchanged tiles on small moves, focusing shading throughput on changed tiles and the **leading edge of motion** prioritized in 4 dimensions, and degrading gracefully to a coherent coarse average/blur on large high-velocity moves until the camera stabilizes.
 
-Read [experiment-plan.md](experiment-plan.md) for the falsification-first experiment plan, [research.md](research.md) for the architecture, vision-science grounding, and engineering tradeoffs, and [test-scene.md](test-scene.md) for the proposed Continuity Lab test scene. [AGENTS.md](AGENTS.md) records the engineering, zero-comment, SemVer, CLI, and measurement rules. See [DEVLOG.md](DEVLOG.md) for development history.
+Read [experiment-plan.md](experiment-plan.md) for the falsification-first experiment plan, [research.md](research.md) for the 9-block Tile µarch, tile size/shape matrix, and vision-science grounding, and [test-scene.md](test-scene.md) for the Continuity Lab design. [AGENTS.md](AGENTS.md) records the engineering, zero-comment, SemVer, CLI, and measurement rules. See [DEVLOG.md](DEVLOG.md) for development history.
 
-## Current baseline (`v0.1.0`)
+## Current baseline (`v0.2.0`)
 
-Project bootstrap matching the toolchain, dependency structure, Shader Model 6.0 `dxc.exe` pipeline, and engineering conventions of `Frame Warp Lab`:
-- Minimal standalone Windows C++20 / Direct3D 12 build skeleton (`continuous_render_lab.exe` and `continuous_render_cli.exe`) with offline SM 6.0 shader compilation (`shaders/passthrough.hlsl`).
-- Optional NVIDIA Streamline SDK detection in gitignored `third_party/streamline/` (identical layout to `Frame Warp Lab`; standalone D3D12 build works with zero third-party drops).
-- Initial planning documents (`experiment-plan.md`, `research.md`, `test-scene.md`) ready for plan refinement before implementing the renderer core.
+Interactive **4D Tile µarch Demo** implementing the core GPU tile pipeline in Shader Model 6.0 (`shaders/tile_uarch.hlsl` + `shaders/present.hlsl`) with live controls and full CLI observability:
+- **3-Pass GPU Tile µarch Pipeline**:
+  1. `tile_feeder_score_cs.cso` — Front-End Feeder, ping-pong persistent cache reprojection (Catmull-Rom + velocity directional blur + `4×4` coarse fallback), Tile State Directory (`R32G32_UINT`), and **4-Dimension Priority Scorer** (`E` Error, `G` Shifted Leading-Edge Gaze, `L` Expected Screen Lifetime / Cache ROI, `T` Temporal/Deceleration Urgency).
+  2. `tile_queue_admit_cs.cso` — 8-bin GPU Priority-Bucketed Queue with Morton Z-order spatial coalescing, deadline cap eviction, trailing-edge starvation, and GPU `ExecuteIndirect` argument emission.
+  3. `tile_execute_cs.cso` — GPU `ExecuteIndirect` selective `1×1` shading of admitted tiles only, updating pixel provenance (`age = 0`) and atomic tile `published_version`.
+- **Interactive Controls**:
+  - `SPACE`: toggle between **`slow_object`** (stationary camera + slow moving sphere — **only the moving object's tiles light up**) and **`full_motion_4d`** (full-screen 4-direction sweep `Right → Left → Up → Down` — **only the leading-edge tiles light up** while trailing edges starve and fast interiors fall back to coarse blur).
+  - `1–7`: direct scenarios (`1` `slow_object`, `2` `full_motion_4d`, `3` `pan_right`, `4` `pan_left`, `5` `tilt_up`, `6` `tilt_down`, `7` `forward_foe`).
+  - `V` / `T`: cycle diagnostic views (`tiles_4d`, `final`, `priority_4d`, `dims_split` 4-quadrant E/G/L/T breakdown).
+  - `S`: live **Tile Size & Shape** switcher (`16×16`, `8×8`, `32×32`, `4×16`, `16×4`, `8×16`, `16×8`) with zero GPU reallocation and live SRAM + invalidation amplification readout.
+  - `B`: cycle tile admission budget (`18%`, `25%`, `10%`, `5%`, `50%`, `100%`).
+  - `L`: toggle Leading-Edge 4D prioritization on/off (A/B compare!).
+  - `F`: toggle Coarse Velocity Blur fallback on/off.
+  - `O`: toggle 2D HUD + frametime graph. `P`: pause. `R`: reset. `-`/`=`: synthetic shader stress. `WASD`/`Q`/`E` + Arrow keys / Mouse drag / Right-click (`M`): manual camera.
 
 ## Build and run on Windows ARM64
-
-With Visual Studio 2022 C++ Build Tools, the ARM64 compiler, Windows SDK, and CMake installed, run in PowerShell from this folder:
 
 ```powershell
 cmake -S . -B build -G 'Visual Studio 17 2022' -A ARM64
 cmake --build build --config Release
-./build/Release/continuous_render_cli.exe help
+./build/Release/continuous_render_lab.exe
 ```
-
-Use `--config Debug` to enable the D3D12 debug layer as renderer passes are added, or `--config Release` for low-overhead ARM64 pacing measurements. To enable optional NVIDIA Streamline/Reflex/DLSS-G comparisons locally, place the NVIDIA Streamline ARM64 SDK inside `third_party/streamline/` (gitignored) before configuring CMake.
 
 ## CLI foundation
 
-The console executable (`continuous_render_cli.exe`) emits machine-readable JSON and uses exit code `0` for success and `1` for errors.
-
-Implemented in `v0.1.0`:
-- `help`: prints schema version and available commands.
-- `version`: reports build version and Streamline compilation flag.
-- `capabilities`: queries a default D3D12 adapter for hardware identity, VRAM, DXGI tearing support, and Variable Rate Shading tier/tile size.
-
-Planned as subsystems land (mirroring `Frame Warp Lab`'s agent-first control surface):
-- `start`, `instances`, `status`, `events`, `trace`, `set`, `pause`, `resume`, `reset`, `step`, `capture`, `resize`, `render_size`, and `stop`, plus experiment-specific policy controls (`scheduler_policy`, `leading_edge_weight`, `velocity_coarse_threshold`, `decel_prewarm`, `cache_space`, `layer_rates`).
+```powershell
+./build/Release/continuous_render_cli.exe help
+./build/Release/continuous_render_cli.exe start
+./build/Release/continuous_render_cli.exe instances
+./build/Release/continuous_render_cli.exe status <pid>
+./build/Release/continuous_render_cli.exe trace <pid> 64
+./build/Release/continuous_render_cli.exe toggle <pid>
+./build/Release/continuous_render_cli.exe set <pid> scenario full_motion_4d
+./build/Release/continuous_render_cli.exe set <pid> tile_shape 4x16
+./build/Release/continuous_render_cli.exe set <pid> view dims_split
+./build/Release/continuous_render_cli.exe stop <pid>
+```

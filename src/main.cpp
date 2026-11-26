@@ -1,5 +1,785 @@
-#include <windows.h>
+#include "frame_pacer.h"
+#include "renderer.h"
+#include "runtime_state.h"
+#include "simulation.h"
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+#include <windows.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+
+namespace {
+
+class Handle {
+public:
+    Handle(HANDLE value, const char* operation) : value_(value) {
+        if (!value_) {
+            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), operation);
+        }
+    }
+    ~Handle() { CloseHandle(value_); }
+    Handle(const Handle&) = delete;
+    Handle& operator=(const Handle&) = delete;
+    HANDLE get() const { return value_; }
+private:
+    HANDLE value_;
+};
+
+class RuntimeStatePublisher {
+public:
+    RuntimeStatePublisher(bool allow_tearing, bool waitable_swap_chain, bool gpu_timing_available)
+        : mapping_(CreateFileMappingW(
+              INVALID_HANDLE_VALUE,
+              nullptr,
+              PAGE_READWRITE,
+              0,
+              sizeof(continuous_render_lab::RuntimeState),
+              continuous_render_lab::runtime_mapping_name(GetCurrentProcessId()).c_str()),
+          "Create runtime state mapping") {
+        state_ = static_cast<continuous_render_lab::RuntimeState*>(
+            MapViewOfFile(mapping_.get(), FILE_MAP_ALL_ACCESS, 0, 0, sizeof(continuous_render_lab::RuntimeState)));
+        if (!state_) {
+            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Map runtime state");
+        }
+        std::memset(state_, 0, sizeof(continuous_render_lab::RuntimeState));
+        std::atomic_ref<std::uint32_t>(state_->process_id).store(GetCurrentProcessId(), std::memory_order_relaxed);
+        std::atomic_ref<std::int32_t>(state_->running).store(1, std::memory_order_relaxed);
+        std::atomic_ref<std::int32_t>(state_->allow_tearing_enabled).store(allow_tearing ? 1 : 0, std::memory_order_relaxed);
+        std::atomic_ref<std::int32_t>(state_->waitable_swap_chain).store(waitable_swap_chain ? 1 : 0, std::memory_order_relaxed);
+        std::atomic_ref<std::int32_t>(state_->gpu_timing_available).store(gpu_timing_available ? 1 : 0, std::memory_order_relaxed);
+        std::atomic_ref<std::int64_t>(state_->last_feeder_gpu_us).store(-1, std::memory_order_relaxed);
+        std::atomic_ref<std::int64_t>(state_->last_queue_gpu_us).store(-1, std::memory_order_relaxed);
+        std::atomic_ref<std::int64_t>(state_->last_execute_gpu_us).store(-1, std::memory_order_relaxed);
+        std::atomic_ref<std::int64_t>(state_->last_present_gpu_us).store(-1, std::memory_order_relaxed);
+        std::atomic_ref<std::uint32_t>(state_->version).store(continuous_render_lab::runtime_state_version, std::memory_order_release);
+        record_event(continuous_render_lab::RuntimeEventType::runtime_started, 0, 0);
+    }
+
+    ~RuntimeStatePublisher() {
+        record_event(continuous_render_lab::RuntimeEventType::runtime_stopping, 0, 0);
+        std::atomic_ref<std::int32_t>(state_->running).store(0, std::memory_order_release);
+        UnmapViewOfFile(state_);
+    }
+
+    void update_window(std::int32_t width, std::int32_t height, std::int32_t resize_count, std::int32_t nominal_hz) {
+        std::atomic_ref<std::int32_t>(state_->client_width).store(width, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->client_height).store(height, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->resize_count).store(resize_count, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->nominal_refresh_hz).store(nominal_hz, std::memory_order_release);
+    }
+
+    void update_config(
+        continuous_render_lab::DemoScenario scenario,
+        continuous_render_lab::DiagnosticView view,
+        continuous_render_lab::TileShape tile_shape,
+        std::int32_t tile_budget_pct,
+        bool coarse_blur_enabled,
+        bool leading_edge_enabled,
+        std::int32_t stress_level,
+        bool overlay_enabled,
+        bool vsync_enabled,
+        continuous_render_lab::PacerMode pacer_mode,
+        std::int32_t target_fps,
+        std::int64_t target_period_us,
+        std::int32_t fixed_dt_us,
+        std::uint32_t sram_bytes) {
+        const auto dims = continuous_render_lab::tile_dimensions_for_shape(tile_shape);
+        std::atomic_ref<std::int32_t>(state_->scenario).store(static_cast<std::int32_t>(scenario), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->diagnostic_view).store(static_cast<std::int32_t>(view), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->tile_shape).store(static_cast<std::int32_t>(tile_shape), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->tile_width).store(static_cast<std::int32_t>(dims.width), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->tile_height).store(static_cast<std::int32_t>(dims.height), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->tile_budget_pct).store(tile_budget_pct, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->coarse_blur_enabled).store(coarse_blur_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->leading_edge_enabled).store(leading_edge_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->stress_level).store(stress_level, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->overlay_enabled).store(overlay_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->vsync_enabled).store(vsync_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->pacer_mode).store(static_cast<std::int32_t>(pacer_mode), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->target_fps).store(target_fps, std::memory_order_release);
+        std::atomic_ref<std::int64_t>(state_->target_period_us).store(target_period_us, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->fixed_dt_us).store(fixed_dt_us, std::memory_order_release);
+        std::atomic_ref<std::uint32_t>(state_->directory_sram_bytes).store(sram_bytes, std::memory_order_release);
+    }
+
+    void update_scene(
+        double scene_time_seconds,
+        bool paused,
+        bool mouse_look_active,
+        float yaw_deg,
+        float pitch_deg,
+        const continuous_render_lab::MotionTelemetry4D& motion,
+        std::int32_t pending_steps) {
+        std::atomic_ref<std::int64_t>(state_->scene_time_ms).store(static_cast<std::int64_t>(scene_time_seconds * 1000.0), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->scene_paused).store(paused ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->mouse_look_active).store(mouse_look_active ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->camera_yaw_millideg).store(static_cast<std::int32_t>(yaw_deg * 1000.0f), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->camera_pitch_millideg).store(static_cast<std::int32_t>(pitch_deg * 1000.0f), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->lead_dir_x_milli).store(static_cast<std::int32_t>(motion.lead_dir_x * 1000.0f), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->lead_dir_y_milli).store(static_cast<std::int32_t>(motion.lead_dir_y * 1000.0f), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->motion_speed_milli).store(static_cast<std::int32_t>(motion.motion_speed * 1000.0f), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->decel_boost_milli).store(static_cast<std::int32_t>(motion.decel_boost * 1000.0f), std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->pending_step_frames).store(pending_steps, std::memory_order_release);
+    }
+
+    void record_capture(std::uint32_t tag, std::int64_t frame_id) {
+        std::atomic_ref<std::int64_t>(state_->last_capture_frame_id).store(frame_id, std::memory_order_relaxed);
+        std::atomic_ref<std::uint32_t>(state_->last_capture_tag).store(tag, std::memory_order_release);
+    }
+
+    void record_frame(const continuous_render_lab::RuntimeFrameSample& sample, std::int64_t smoothed_interval_us) {
+        std::atomic_ref<std::int32_t>(state_->present_count).fetch_add(1, std::memory_order_release);
+        std::atomic_ref<std::int64_t>(state_->last_present_interval_us).store(sample.present_interval_us, std::memory_order_release);
+        std::atomic_ref<std::int64_t>(state_->smoothed_present_interval_us).store(smoothed_interval_us, std::memory_order_release);
+        if (sample.missed_deadline) {
+            std::atomic_ref<std::int64_t>(state_->missed_deadline_count).fetch_add(1, std::memory_order_release);
+        }
+        if (sample.feeder_gpu_us >= 0) {
+            std::atomic_ref<std::int64_t>(state_->last_feeder_gpu_us).store(sample.feeder_gpu_us, std::memory_order_release);
+            std::atomic_ref<std::int64_t>(state_->last_queue_gpu_us).store(sample.queue_gpu_us, std::memory_order_release);
+            std::atomic_ref<std::int64_t>(state_->last_execute_gpu_us).store(sample.execute_gpu_us, std::memory_order_release);
+            std::atomic_ref<std::int64_t>(state_->last_present_gpu_us).store(sample.present_gpu_us, std::memory_order_release);
+        }
+        if (sample.total_tiles > 0u) {
+            std::atomic_ref<std::uint32_t>(state_->last_total_tiles).store(sample.total_tiles, std::memory_order_release);
+            std::atomic_ref<std::uint32_t>(state_->last_cached_tiles).store(sample.cached_tiles, std::memory_order_release);
+            std::atomic_ref<std::uint32_t>(state_->last_shaded_tiles).store(sample.shaded_tiles, std::memory_order_release);
+            std::atomic_ref<std::uint32_t>(state_->last_coarse_tiles).store(sample.coarse_tiles, std::memory_order_release);
+            std::atomic_ref<std::uint32_t>(state_->last_starved_trailing_tiles).store(sample.starved_trailing_tiles, std::memory_order_release);
+            std::atomic_ref<std::uint32_t>(state_->last_evicted_deferred_tiles).store(sample.evicted_deferred_tiles, std::memory_order_release);
+            std::atomic_ref<std::uint32_t>(state_->last_leading_edge_admitted).store(sample.leading_edge_admitted, std::memory_order_release);
+            std::atomic_ref<std::uint32_t>(state_->last_dirty_pixel_count).store(sample.dirty_pixel_count, std::memory_order_release);
+            std::atomic_ref<std::uint32_t>(state_->last_shaded_pixel_count).store(sample.shaded_pixel_count, std::memory_order_release);
+            std::atomic_ref<std::uint32_t>(state_->last_mean_cache_age_x100).store(sample.mean_cache_age_x100, std::memory_order_release);
+        }
+
+        const std::int64_t seq = std::atomic_ref<std::int64_t>(state_->frame_trace_write_sequence).load(std::memory_order_relaxed) + 1;
+        auto& slot = state_->frame_trace[static_cast<std::size_t>((seq - 1) % static_cast<std::int64_t>(continuous_render_lab::runtime_frame_trace_capacity))];
+        const std::uint64_t ver = std::atomic_ref<std::uint64_t>(slot.seqlock_version).load(std::memory_order_relaxed);
+        std::atomic_ref<std::uint64_t>(slot.seqlock_version).store(ver + 1, std::memory_order_release);
+        slot = sample;
+        slot.sequence = seq;
+        std::atomic_ref<std::uint64_t>(slot.seqlock_version).store(ver + 2, std::memory_order_release);
+        std::atomic_ref<std::int64_t>(state_->frame_trace_write_sequence).store(seq, std::memory_order_release);
+    }
+
+    void record_event(continuous_render_lab::RuntimeEventType type, std::int32_t cmd, std::int32_t value) {
+        FILETIME ft{};
+        GetSystemTimeAsFileTime(&ft);
+        const std::int64_t seq = std::atomic_ref<std::int64_t>(state_->event_write_sequence).load(std::memory_order_relaxed) + 1;
+        auto& slot = state_->events[static_cast<std::size_t>((seq - 1) % static_cast<std::int64_t>(continuous_render_lab::runtime_event_capacity))];
+        const std::uint64_t ver = std::atomic_ref<std::uint64_t>(slot.seqlock_version).load(std::memory_order_relaxed);
+        std::atomic_ref<std::uint64_t>(slot.seqlock_version).store(ver + 1, std::memory_order_release);
+        slot.sequence = static_cast<std::int32_t>(seq);
+        slot.timestamp_low = ft.dwLowDateTime;
+        slot.timestamp_high = ft.dwHighDateTime;
+        slot.event_type = static_cast<std::int32_t>(type);
+        slot.command = cmd;
+        slot.value = value;
+        std::atomic_ref<std::uint64_t>(slot.seqlock_version).store(ver + 2, std::memory_order_release);
+        std::atomic_ref<std::int64_t>(state_->event_write_sequence).store(seq, std::memory_order_release);
+    }
+
+private:
+    Handle mapping_;
+    continuous_render_lab::RuntimeState* state_ = nullptr;
+};
+
+struct AppContext {
+    continuous_render_lab::SceneSimulation simulation;
+    continuous_render_lab::FramePacer pacer;
+    continuous_render_lab::Renderer* renderer = nullptr;
+    RuntimeStatePublisher* publisher = nullptr;
+    HWND window = nullptr;
+    continuous_render_lab::DiagnosticView view = continuous_render_lab::DiagnosticView::tiles_4d;
+    continuous_render_lab::TileShape tile_shape = continuous_render_lab::TileShape::square_16x16;
+    std::int32_t tile_budget_pct = 18;
+    std::int32_t stress_level = 0;
+    std::int32_t fixed_dt_us = 0;
+    std::int32_t pending_step_frames = 0;
+    std::uint32_t pending_capture_tag = 0;
+    std::int32_t resize_count = 0;
+    bool coarse_blur_enabled = true;
+    bool leading_edge_enabled = true;
+    bool overlay_enabled = true;
+    bool vsync_enabled = false;
+    bool paused = false;
+    bool running = true;
+    bool mouse_drag_active = false;
+    bool mouse_look_locked = false;
+    POINT last_mouse_pos{};
+    float accumulated_mouse_dx = 0.0f;
+    float accumulated_mouse_dy = 0.0f;
+};
+
+void set_mouse_look(AppContext& app, bool enabled) {
+    if (app.mouse_look_locked == enabled) return;
+    app.mouse_look_locked = enabled;
+    if (enabled) {
+        ShowCursor(FALSE);
+        RECT rect{};
+        GetClientRect(app.window, &rect);
+        POINT tl{rect.left, rect.top};
+        POINT br{rect.right, rect.bottom};
+        ClientToScreen(app.window, &tl);
+        ClientToScreen(app.window, &br);
+        RECT clip{tl.x, tl.y, br.x, br.y};
+        ClipCursor(&clip);
+    } else {
+        ClipCursor(nullptr);
+        ShowCursor(TRUE);
+    }
+}
+
+void write_hud_line(char dst[64], const char* text) {
+    std::memset(dst, ' ', 64);
+    for (std::size_t i = 0; i < 64 && text[i] != '\0'; ++i) {
+        char ch = text[i];
+        if (ch >= 'a' && ch <= 'z') {
+            ch = static_cast<char>(ch - 'a' + 'A');
+        }
+        dst[i] = ch;
+    }
+}
+
+const char* direction_label(std::int32_t dir_idx) {
+    switch (dir_idx) {
+        case 1: return "RIGHT";
+        case 2: return "LEFT";
+        case 3: return "UP";
+        case 4: return "DOWN";
+        case 5: return "FWD-FOE";
+        default: return "STILL";
+    }
+}
+
+LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+    auto* app = reinterpret_cast<AppContext*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    if (!app) {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
+    switch (msg) {
+        case WM_CLOSE:
+            app->running = false;
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_DESTROY:
+            set_mouse_look(*app, false);
+            app->running = false;
+            PostQuitMessage(0);
+            return 0;
+        case WM_KILLFOCUS:
+            set_mouse_look(*app, false);
+            app->mouse_drag_active = false;
+            return 0;
+        case WM_SIZE:
+            if (wparam != SIZE_MINIMIZED && app->renderer) {
+                const UINT w = LOWORD(lparam);
+                const UINT h = HIWORD(lparam);
+                if (w >= 160u && h >= 120u) {
+                    app->renderer->resize(w, h);
+                    app->resize_count += 1;
+                    if (app->publisher) {
+                        app->publisher->record_event(continuous_render_lab::RuntimeEventType::swap_chain_resized, 0, static_cast<std::int32_t>(w));
+                    }
+                }
+            }
+            return 0;
+        case WM_LBUTTONDOWN:
+            app->mouse_drag_active = true;
+            app->last_mouse_pos = POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            SetCapture(hwnd);
+            return 0;
+        case WM_LBUTTONUP:
+            app->mouse_drag_active = false;
+            ReleaseCapture();
+            return 0;
+        case WM_RBUTTONDOWN:
+            set_mouse_look(*app, !app->mouse_look_locked);
+            return 0;
+        case WM_MOUSEMOVE:
+            if (app->mouse_drag_active && !app->mouse_look_locked) {
+                const POINT cur{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                app->accumulated_mouse_dx += static_cast<float>(cur.x - app->last_mouse_pos.x);
+                app->accumulated_mouse_dy += static_cast<float>(cur.y - app->last_mouse_pos.y);
+                app->last_mouse_pos = cur;
+            }
+            return 0;
+        case WM_INPUT: {
+            UINT size = 0;
+            GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER));
+            if (size > 0 && size <= 128u) {
+                alignas(8) std::uint8_t buffer[128]{};
+                if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT, buffer, &size, sizeof(RAWINPUTHEADER)) == size) {
+                    const auto* raw = reinterpret_cast<const RAWINPUT*>(buffer);
+                    if (raw->header.dwType == RIM_TYPEMOUSE && app->mouse_look_locked) {
+                        app->accumulated_mouse_dx += static_cast<float>(raw->data.mouse.lLastX);
+                        app->accumulated_mouse_dy += static_cast<float>(raw->data.mouse.lLastY);
+                    }
+                }
+            }
+            return 0;
+        }
+        case WM_KEYDOWN: {
+            if (wparam == VK_ESCAPE) {
+                if (app->mouse_look_locked) {
+                    set_mouse_look(*app, false);
+                } else {
+                    app->running = false;
+                }
+                return 0;
+            }
+            if (wparam == VK_SPACE) {
+                app->simulation.toggle_motion_demo();
+                if (app->renderer) app->renderer->invalidate_cache();
+                return 0;
+            }
+            if (wparam >= '1' && wparam <= '7') {
+                app->simulation.set_scenario(static_cast<continuous_render_lab::DemoScenario>(wparam - '1'));
+                if (app->renderer) app->renderer->invalidate_cache();
+                return 0;
+            }
+            if (wparam == 'T' || wparam == 'V') {
+                app->view = static_cast<continuous_render_lab::DiagnosticView>((static_cast<int>(app->view) + 1) % 4);
+                return 0;
+            }
+            if (wparam == 'S') {
+                app->tile_shape = static_cast<continuous_render_lab::TileShape>((static_cast<int>(app->tile_shape) + 1) % 7);
+                if (app->renderer) app->renderer->invalidate_cache();
+                return 0;
+            }
+            if (wparam == 'B') {
+                static constexpr std::int32_t k_budgets[6] = {18, 25, 10, 5, 50, 100};
+                int idx = 0;
+                for (int i = 0; i < 6; ++i) {
+                    if (k_budgets[i] == app->tile_budget_pct) {
+                        idx = (i + 1) % 6;
+                        break;
+                    }
+                }
+                app->tile_budget_pct = k_budgets[idx];
+                return 0;
+            }
+            if (wparam == 'L') {
+                app->leading_edge_enabled = !app->leading_edge_enabled;
+                return 0;
+            }
+            if (wparam == 'F') {
+                app->coarse_blur_enabled = !app->coarse_blur_enabled;
+                return 0;
+            }
+            if (wparam == 'O') {
+                app->overlay_enabled = !app->overlay_enabled;
+                return 0;
+            }
+            if (wparam == 'P') {
+                app->paused = !app->paused;
+                return 0;
+            }
+            if (wparam == 'R') {
+                app->simulation.reset();
+                if (app->renderer) app->renderer->invalidate_cache();
+                return 0;
+            }
+            if (wparam == 'M') {
+                set_mouse_look(*app, !app->mouse_look_locked);
+                return 0;
+            }
+            if (wparam == VK_OEM_MINUS) {
+                app->stress_level = std::max(0, app->stress_level - 4);
+                return 0;
+            }
+            if (wparam == VK_OEM_PLUS) {
+                app->stress_level = std::min(continuous_render_lab::max_stress_level, app->stress_level + 4);
+                return 0;
+            }
+            return 0;
+        }
+        case continuous_render_lab::control_message: {
+            const auto cmd = static_cast<continuous_render_lab::ControlCommand>(wparam);
+            const auto val = static_cast<std::int32_t>(lparam);
+            switch (cmd) {
+                case continuous_render_lab::ControlCommand::scene_pause:
+                    app->paused = true;
+                    break;
+                case continuous_render_lab::ControlCommand::scene_resume:
+                    app->paused = false;
+                    break;
+                case continuous_render_lab::ControlCommand::scene_reset:
+                    app->simulation.reset();
+                    if (app->renderer) app->renderer->invalidate_cache();
+                    break;
+                case continuous_render_lab::ControlCommand::toggle_motion_demo:
+                    app->simulation.toggle_motion_demo();
+                    if (app->renderer) app->renderer->invalidate_cache();
+                    break;
+                case continuous_render_lab::ControlCommand::set_scenario:
+                    app->simulation.set_scenario(static_cast<continuous_render_lab::DemoScenario>(std::clamp(val, 0, 7)));
+                    if (app->renderer) app->renderer->invalidate_cache();
+                    break;
+                case continuous_render_lab::ControlCommand::set_diagnostic_view:
+                    app->view = static_cast<continuous_render_lab::DiagnosticView>(std::clamp(val, 0, 3));
+                    break;
+                case continuous_render_lab::ControlCommand::set_tile_shape:
+                    app->tile_shape = static_cast<continuous_render_lab::TileShape>(std::clamp(val, 0, 6));
+                    if (app->renderer) app->renderer->invalidate_cache();
+                    break;
+                case continuous_render_lab::ControlCommand::set_tile_budget_pct:
+                    app->tile_budget_pct = std::clamp(val, 1, 100);
+                    break;
+                case continuous_render_lab::ControlCommand::set_coarse_blur:
+                    app->coarse_blur_enabled = (val != 0);
+                    break;
+                case continuous_render_lab::ControlCommand::set_leading_edge_mode:
+                    app->leading_edge_enabled = (val != 0);
+                    break;
+                case continuous_render_lab::ControlCommand::set_stress_level:
+                    app->stress_level = std::clamp(val, 0, continuous_render_lab::max_stress_level);
+                    break;
+                case continuous_render_lab::ControlCommand::set_overlay_enabled:
+                    app->overlay_enabled = (val != 0);
+                    break;
+                case continuous_render_lab::ControlCommand::set_vsync_enabled:
+                    app->vsync_enabled = (val != 0);
+                    break;
+                case continuous_render_lab::ControlCommand::set_pacer_mode:
+                    app->pacer.set_mode(static_cast<continuous_render_lab::PacerMode>(std::clamp(val, 0, 2)));
+                    break;
+                case continuous_render_lab::ControlCommand::set_target_fps:
+                    app->pacer.set_target_fps(std::clamp(val, 0, continuous_render_lab::max_target_fps), hwnd);
+                    break;
+                case continuous_render_lab::ControlCommand::set_fixed_dt_us:
+                    app->fixed_dt_us = std::clamp(val, 0, 100000);
+                    break;
+                case continuous_render_lab::ControlCommand::step_frames:
+                    app->pending_step_frames = std::max(0, app->pending_step_frames + std::clamp(val, 1, 10000));
+                    break;
+                case continuous_render_lab::ControlCommand::capture_frame:
+                    app->pending_capture_tag = static_cast<std::uint32_t>(std::max(val, 1));
+                    break;
+            }
+            if (app->publisher) {
+                app->publisher->record_event(continuous_render_lab::RuntimeEventType::config_updated, static_cast<std::int32_t>(cmd), val);
+            }
+            return 0;
+        }
+        default:
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+}
+
+std::filesystem::path capture_file_path(std::uint32_t tag) {
+    wchar_t exe_path[32768]{};
+    GetModuleFileNameW(nullptr, exe_path, static_cast<DWORD>(std::size(exe_path)));
+    const std::filesystem::path dir = std::filesystem::path(exe_path).parent_path() / L"captures";
+    std::filesystem::create_directories(dir);
+    return dir / (L"capture_" + std::to_wstring(tag) + L".ppm");
+}
+
+}
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = window_proc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = continuous_render_lab::window_class_name;
+    if (!RegisterClassExW(&wc)) {
+        return 1;
+    }
+
+    AppContext app{};
+    RECT desired{0, 0, 1280, 720};
+    AdjustWindowRect(&desired, WS_OVERLAPPEDWINDOW, FALSE);
+    HWND hwnd = CreateWindowExW(
+        0,
+        continuous_render_lab::window_class_name,
+        L"Continuous Render Lab - 4D Tile uArch Demo (SPACE: Motion | V: Views | S: Shapes | B: Budget)",
+        WS_OVERLAPPEDWINDOW,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        desired.right - desired.left,
+        desired.bottom - desired.top,
+        nullptr,
+        nullptr,
+        instance,
+        &app);
+    if (!hwnd) {
+        return 1;
+    }
+    app.window = hwnd;
+
+    RAWINPUTDEVICE rid{};
+    rid.usUsagePage = 0x01;
+    rid.usUsage = 0x02;
+    rid.hwndTarget = hwnd;
+    RegisterRawInputDevices(&rid, 1, sizeof(rid));
+
+    ShowWindow(hwnd, show_command == SW_HIDE ? SW_SHOWNORMAL : show_command);
+    UpdateWindow(hwnd);
+
+    try {
+        continuous_render_lab::Renderer renderer(hwnd);
+        RuntimeStatePublisher publisher(
+            renderer.allow_tearing_enabled(),
+            renderer.waitable_swap_chain_enabled(),
+            renderer.gpu_timing_available());
+        app.renderer = &renderer;
+        app.publisher = &publisher;
+        app.pacer.refresh_display_timing(hwnd);
+
+        continuous_render_lab::HudOverlayState hud{};
+        hud.max_graph_ms = 20.0f;
+        hud.target_frame_ms = app.pacer.target_frame_ms();
+
+        auto last_tick = std::chrono::steady_clock::now();
+        auto last_hud_text_update = last_tick;
+        std::int64_t smoothed_interval_us = app.pacer.target_period_us();
+        std::int64_t frame_id = 0;
+
+        auto pump_messages = [&]() {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) {
+                    app.running = false;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        };
+
+        while (app.running) {
+            app.pacer.wait_for_input_window(1200, pump_messages, app.running);
+            pump_messages();
+            if (!app.running) break;
+
+            renderer.wait_for_frame_slot();
+            pump_messages();
+            if (!app.running) break;
+
+            const auto now = std::chrono::steady_clock::now();
+            const std::int64_t raw_dt_us = std::chrono::duration_cast<std::chrono::microseconds>(now - last_tick).count();
+            last_tick = now;
+
+            double step_dt = std::clamp(static_cast<double>(raw_dt_us) * 1e-6, 0.0005, 0.05);
+            bool effective_paused = app.paused;
+            if (app.pending_step_frames > 0) {
+                effective_paused = false;
+                app.pending_step_frames -= 1;
+            }
+            if (app.fixed_dt_us > 0) {
+                step_dt = static_cast<double>(app.fixed_dt_us) * 1e-6;
+            }
+
+            continuous_render_lab::ManualCameraInput input{};
+            if (GetForegroundWindow() == hwnd) {
+                if (GetAsyncKeyState('W') & 0x8000) input.forward_axis += 1.0f;
+                if (GetAsyncKeyState('S') & 0x8000) {}
+                if (GetAsyncKeyState('D') & 0x8000) input.right_axis += 1.0f;
+                if (GetAsyncKeyState('A') & 0x8000) input.right_axis -= 1.0f;
+                if (GetAsyncKeyState('E') & 0x8000) input.vertical_axis += 1.0f;
+                if (GetAsyncKeyState('Q') & 0x8000) input.vertical_axis -= 1.0f;
+                if (GetAsyncKeyState(VK_RIGHT) & 0x8000) input.yaw_axis += 1.0f;
+                if (GetAsyncKeyState(VK_LEFT) & 0x8000) input.yaw_axis -= 1.0f;
+                if (GetAsyncKeyState(VK_UP) & 0x8000) input.pitch_axis += 1.0f;
+                if (GetAsyncKeyState(VK_DOWN) & 0x8000) input.pitch_axis -= 1.0f;
+            }
+            input.mouse_delta_x_px = app.accumulated_mouse_dx;
+            input.mouse_delta_y_px = app.accumulated_mouse_dy;
+            app.accumulated_mouse_dx = 0.0f;
+            app.accumulated_mouse_dy = 0.0f;
+            if (app.simulation.take_manual_control_if_needed(input)) {
+                renderer.invalidate_cache();
+            }
+
+            app.simulation.advance(step_dt, effective_paused, input);
+            frame_id += 1;
+            const auto snapshot = app.simulation.capture_snapshot(frame_id);
+
+            std::filesystem::path cap_path;
+            const wchar_t* cap_ptr = nullptr;
+            std::uint32_t active_cap_tag = 0;
+            if (app.pending_capture_tag > 0u && app.pending_step_frames == 0) {
+                active_cap_tag = app.pending_capture_tag;
+                app.pending_capture_tag = 0u;
+                cap_path = capture_file_path(active_cap_tag);
+                cap_ptr = cap_path.c_str();
+            }
+
+            continuous_render_lab::RenderFrameConfig cfg{};
+            cfg.snapshot = snapshot;
+            cfg.tile_shape = app.tile_shape;
+            cfg.diagnostic_view = app.view;
+            cfg.tile_budget_pct = app.tile_budget_pct;
+            cfg.stress_level = app.stress_level;
+            cfg.coarse_blur_enabled = app.coarse_blur_enabled;
+            cfg.leading_edge_enabled = app.leading_edge_enabled;
+            cfg.overlay_enabled = app.overlay_enabled;
+            cfg.vsync_enabled = app.vsync_enabled;
+            cfg.hud = &hud;
+            cfg.capture_output_path = cap_ptr;
+
+            const auto exec = renderer.render_and_present(cfg, app.pacer);
+            if (active_cap_tag > 0u) {
+                publisher.record_capture(active_cap_tag, frame_id);
+            }
+
+            const std::int64_t interval_us = std::max<std::int64_t>(1, raw_dt_us);
+            smoothed_interval_us = (smoothed_interval_us * 15 + interval_us) / 16;
+
+            const float gpu_total_ms = exec.has_completed_metrics && exec.feeder_gpu_us >= 0
+                ? static_cast<float>(exec.feeder_gpu_us + exec.queue_gpu_us + exec.execute_gpu_us + exec.present_gpu_us) * 0.001f
+                : 0.0f;
+            const float shaded_ratio = exec.tile_metrics.total_tiles > 0u
+                ? static_cast<float>(exec.tile_metrics.shaded_tiles) / static_cast<float>(exec.tile_metrics.total_tiles)
+                : 0.0f;
+
+            hud.samples[hud.write_head] = continuous_render_lab::HudGraphSample{
+                static_cast<float>(interval_us) * 0.001f,
+                gpu_total_ms,
+                shaded_ratio,
+                0.0f};
+            hud.write_head = (hud.write_head + 1u) & static_cast<std::uint32_t>(continuous_render_lab::hud_graph_sample_count - 1u);
+            hud.target_frame_ms = app.pacer.target_frame_ms();
+
+            const auto since_hud_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_hud_text_update).count();
+            if (since_hud_ms >= 66 || frame_id <= 2) {
+                last_hud_text_update = now;
+                const double fps = smoothed_interval_us > 0 ? (1000000.0 / static_cast<double>(smoothed_interval_us)) : 0.0;
+                const auto& m = exec.tile_metrics;
+                const double shaded_pct = m.total_tiles > 0u ? (100.0 * m.shaded_tiles / m.total_tiles) : 0.0;
+                const double cached_pct = m.total_tiles > 0u ? (100.0 * m.cached_tiles / m.total_tiles) : 0.0;
+                const double starved_pct = m.total_tiles > 0u ? (100.0 * m.starved_trailing_tiles / m.total_tiles) : 0.0;
+                const double sram_kb = static_cast<double>(renderer.directory_sram_bytes(app.tile_shape)) / 1024.0;
+                const double amp = m.dirty_pixel_count > 0u
+                    ? static_cast<double>(m.shaded_pixel_count) / static_cast<double>(m.dirty_pixel_count)
+                    : 1.0;
+
+                char line0[128]{};
+                char line1[128]{};
+                char line2[128]{};
+                char line3[128]{};
+                std::snprintf(
+                    line0,
+                    sizeof(line0),
+                    "%.0fFPS %.2fMS  MODE:%s  DIR:%s  VIEW:%s",
+                    fps,
+                    static_cast<double>(smoothed_interval_us) * 0.001,
+                    continuous_render_lab::scenario_name(app.simulation.scenario()),
+                    direction_label(snapshot.motion_4d.active_direction_index),
+                    continuous_render_lab::diagnostic_view_name(app.view));
+                std::snprintf(
+                    line1,
+                    sizeof(line1),
+                    "TILE:%s %.0fKB  SHADE:%.1f%% CACHE:%.1f%% STARVE:%.1f%% AMP:%.2fX",
+                    continuous_render_lab::tile_shape_name(app.tile_shape),
+                    sram_kb,
+                    shaded_pct,
+                    cached_pct,
+                    starved_pct,
+                    amp);
+                std::snprintf(
+                    line2,
+                    sizeof(line2),
+                    "GPU FEED:%.2f Q:%.2f EXEC:%.2f PRES:%.2fMS  BUDGET:%d%% LEAD:%s",
+                    exec.feeder_gpu_us >= 0 ? exec.feeder_gpu_us * 0.001 : 0.0,
+                    exec.queue_gpu_us >= 0 ? exec.queue_gpu_us * 0.001 : 0.0,
+                    exec.execute_gpu_us >= 0 ? exec.execute_gpu_us * 0.001 : 0.0,
+                    exec.present_gpu_us >= 0 ? exec.present_gpu_us * 0.001 : 0.0,
+                    app.tile_budget_pct,
+                    app.leading_edge_enabled ? "ON" : "OFF");
+                std::snprintf(
+                    line3,
+                    sizeof(line3),
+                    "[SPACE]SLOW/4D [1-7]DIR [V]VIEW [S]SHAPE [B]BUDGET [L]LEAD [F]BLUR");
+                write_hud_line(hud.lines[0], line0);
+                write_hud_line(hud.lines[1], line1);
+                write_hud_line(hud.lines[2], line2);
+                write_hud_line(hud.lines[3], line3);
+            }
+
+            float yaw_deg = 0.0f;
+            float pitch_deg = 0.0f;
+            app.simulation.current_camera_angles_degrees(yaw_deg, pitch_deg);
+            publisher.update_window(
+                static_cast<std::int32_t>(renderer.viewport_width()),
+                static_cast<std::int32_t>(renderer.viewport_height()),
+                app.resize_count,
+                app.pacer.nominal_refresh_hz());
+            publisher.update_config(
+                app.simulation.scenario(),
+                app.view,
+                app.tile_shape,
+                app.tile_budget_pct,
+                app.coarse_blur_enabled,
+                app.leading_edge_enabled,
+                app.stress_level,
+                app.overlay_enabled,
+                app.vsync_enabled,
+                app.pacer.mode(),
+                app.pacer.target_fps_override(),
+                app.pacer.target_period_us(),
+                app.fixed_dt_us,
+                renderer.directory_sram_bytes(app.tile_shape));
+            publisher.update_scene(
+                snapshot.scene_time_seconds,
+                app.paused,
+                app.mouse_look_locked,
+                yaw_deg,
+                pitch_deg,
+                snapshot.motion_4d,
+                app.pending_step_frames);
+
+            continuous_render_lab::RuntimeFrameSample sample{};
+            sample.frame_id = frame_id;
+            sample.present_interval_us = interval_us;
+            sample.feeder_gpu_us = exec.feeder_gpu_us;
+            sample.queue_gpu_us = exec.queue_gpu_us;
+            sample.execute_gpu_us = exec.execute_gpu_us;
+            sample.present_gpu_us = exec.present_gpu_us;
+            sample.total_tiles = exec.tile_metrics.total_tiles;
+            sample.cached_tiles = exec.tile_metrics.cached_tiles;
+            sample.shaded_tiles = exec.tile_metrics.shaded_tiles;
+            sample.coarse_tiles = exec.tile_metrics.coarse_tiles;
+            sample.starved_trailing_tiles = exec.tile_metrics.starved_trailing_tiles;
+            sample.evicted_deferred_tiles = exec.tile_metrics.evicted_deferred_tiles;
+            sample.leading_edge_admitted = exec.tile_metrics.leading_edge_admitted;
+            sample.dirty_pixel_count = exec.tile_metrics.dirty_pixel_count;
+            sample.shaded_pixel_count = exec.tile_metrics.shaded_pixel_count;
+            sample.mean_cache_age_x100 = exec.tile_metrics.mean_cache_age_x100;
+            sample.motion_speed_milli = static_cast<std::int32_t>(snapshot.motion_4d.motion_speed * 1000.0f);
+            sample.decel_boost_milli = static_cast<std::int32_t>(snapshot.motion_4d.decel_boost * 1000.0f);
+            sample.lead_dir_x_milli = static_cast<std::int32_t>(snapshot.motion_4d.lead_dir_x * 1000.0f);
+            sample.lead_dir_y_milli = static_cast<std::int32_t>(snapshot.motion_4d.lead_dir_y * 1000.0f);
+            sample.scenario = static_cast<std::int32_t>(app.simulation.scenario());
+            sample.tile_shape = static_cast<std::int32_t>(app.tile_shape);
+            sample.diagnostic_view = static_cast<std::int32_t>(app.view);
+            sample.missed_deadline = exec.missed_deadline ? 1 : 0;
+            publisher.record_frame(sample, smoothed_interval_us);
+        }
+    } catch (const std::exception& ex) {
+        MessageBoxA(hwnd, ex.what(), "Continuous Render Lab Error", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+
     return 0;
 }
