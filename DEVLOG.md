@@ -1,5 +1,15 @@
 # Development log
 
+## v0.6.1 — Deterministic ground-truth reference PSNR and tile-boundary seam evaluation harness
+
+- Added `scripts/run_quality_harness.py` (zero-dependency `Pillow` + deterministic CLI `fixed_dt_us=8333` + `reset` + `step N` + `capture`) comparing exact same-timestamp `18%`-budget Tile µarch frames against `100%` fullscreen unblurred ground-truth reference frames (`overlay=off`, `tile_grid=off`).
+- Measured objective quality and seam ratios on **NVIDIA RTX Spark N1X** (`1280×720`, `16×16` tiles, `18%` budget, real PBR + 3 soft-shadowed lights + 5-tap AO, `scripts/quality_harness_results.json`):
+  - `slow_object`: **`54.24 dB`** whole-frame PSNR (`border_mae=0.00`, `interior_mae=0.00` — essentially lossless).
+  - `dynamic_light`: **`63.16 dB`** whole-frame PSNR, seam ratio **`0.923×`** (zero visible tile lighting seams).
+  - `pan_right` (`blur=on / off`): whole `34.58 / 37.53 dB`, **leading edge `37.71 / 39.14 dB`**, trailing `33.93 / 36.11 dB`, seam ratio **`1.030× / 1.114×`**.
+  - `full_motion_4d` (`blur=on / off`): whole `31.25 / 35.58 dB`, **leading edge `39.83 / 40.29 dB`** (`+6.01 dB` over blurred trailing `33.82 dB`), seam ratio **`0.979× / 1.017×`**.
+  - `forward_foe` (`blur=on / off`): whole `27.21 / 28.80 dB`, **center FOE `31.96 / 40.36 dB`**, seam ratio **`1.002× / 1.020×`**.
+
 ## v0.6.0 — Closed-Loop EWMA Budget Governor (Block 7), Auto-Bypass, and Camera-Cut Stress Trigger
 
 - Implemented Block 7 of the 9-block Tile µarch (`src/runtime_state.h`, `src/simulation.h`, `src/main.cpp`, `src/renderer.cpp`, `src/cli.cpp`, `CMakeLists.txt`):
