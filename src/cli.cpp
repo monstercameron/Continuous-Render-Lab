@@ -86,7 +86,7 @@ int print_help() {
         << "\"set_keys\":{\"scenario\":[\"slow_object\",\"full_motion_4d\",\"pan_right\",\"pan_left\",\"tilt_up\",\"tilt_down\",\"forward_foe\",\"manual\"],"
         << "\"view\":[\"tiles_4d\",\"final\",\"priority_4d\",\"dims_split\"],"
         << "\"tile_shape\":[\"16x16\",\"8x8\",\"32x32\",\"4x16\",\"16x4\",\"8x16\",\"16x8\"],"
-        << "\"tile_budget\":\"1..100\",\"coarse_blur\":[\"on\",\"off\"],\"leading_edge\":[\"on\",\"off\"],"
+        << "\"tile_budget\":\"1..100\",\"coarse_blur\":[\"on\",\"off\"],\"leading_edge\":[\"on\",\"off\"],\"cache_reuse\":[\"on\",\"off\"],"
         << "\"stress\":\"0..64\",\"overlay\":[\"on\",\"off\"],\"vsync\":[\"on\",\"off\"],"
         << "\"pacer\":[\"deadline\",\"vsync_only\",\"unlocked\"],\"target_fps\":\"0..500\",\"fixed_dt_us\":\"0..100000\"}}\n";
     return 0;
@@ -201,6 +201,7 @@ int command_status(std::uint32_t pid) {
         << ",\"tile_budget_pct\":" << std::atomic_ref<const std::int32_t>(s->tile_budget_pct).load(std::memory_order_acquire)
         << ",\"coarse_blur\":" << (std::atomic_ref<const std::int32_t>(s->coarse_blur_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"leading_edge\":" << (std::atomic_ref<const std::int32_t>(s->leading_edge_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"cache_reuse\":" << (std::atomic_ref<const std::int32_t>(s->cache_reuse_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"directory_sram_bytes\":" << std::atomic_ref<const std::uint32_t>(s->directory_sram_bytes).load(std::memory_order_acquire)
         << ",\"motion_4d\":{\"lead_dir_x\":" << (std::atomic_ref<const std::int32_t>(s->lead_dir_x_milli).load(std::memory_order_acquire) * 0.001)
         << ",\"lead_dir_y\":" << (std::atomic_ref<const std::int32_t>(s->lead_dir_y_milli).load(std::memory_order_acquire) * 0.001)
@@ -319,6 +320,9 @@ int command_set(std::uint32_t pid, std::string_view key, std::string_view value)
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "leading_edge") {
         cmd = continuous_render_lab::ControlCommand::set_leading_edge_mode;
+        encoded = (value == "on" || value == "1") ? 1 : 0;
+    } else if (key == "cache_reuse") {
+        cmd = continuous_render_lab::ControlCommand::set_cache_reuse;
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "stress") {
         cmd = continuous_render_lab::ControlCommand::set_stress_level;

@@ -85,6 +85,7 @@ public:
         std::int32_t tile_budget_pct,
         bool coarse_blur_enabled,
         bool leading_edge_enabled,
+        bool cache_reuse_enabled,
         std::int32_t stress_level,
         bool overlay_enabled,
         bool vsync_enabled,
@@ -102,6 +103,7 @@ public:
         std::atomic_ref<std::int32_t>(state_->tile_budget_pct).store(tile_budget_pct, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->coarse_blur_enabled).store(coarse_blur_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->leading_edge_enabled).store(leading_edge_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->cache_reuse_enabled).store(cache_reuse_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->stress_level).store(stress_level, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->overlay_enabled).store(overlay_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->vsync_enabled).store(vsync_enabled ? 1 : 0, std::memory_order_release);
@@ -211,6 +213,7 @@ struct AppContext {
     std::int32_t resize_count = 0;
     bool coarse_blur_enabled = true;
     bool leading_edge_enabled = true;
+    bool cache_reuse_enabled = true;
     bool overlay_enabled = true;
     bool vsync_enabled = false;
     bool paused = false;
@@ -384,6 +387,11 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 app->coarse_blur_enabled = !app->coarse_blur_enabled;
                 return 0;
             }
+            if (wparam == 'U') {
+                app->cache_reuse_enabled = !app->cache_reuse_enabled;
+                if (app->renderer) app->renderer->invalidate_cache();
+                return 0;
+            }
             if (wparam == 'O') {
                 app->overlay_enabled = !app->overlay_enabled;
                 return 0;
@@ -448,6 +456,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     break;
                 case continuous_render_lab::ControlCommand::set_leading_edge_mode:
                     app->leading_edge_enabled = (val != 0);
+                    break;
+                case continuous_render_lab::ControlCommand::set_cache_reuse:
+                    app->cache_reuse_enabled = (val != 0);
+                    if (app->renderer) app->renderer->invalidate_cache();
                     break;
                 case continuous_render_lab::ControlCommand::set_stress_level:
                     app->stress_level = std::clamp(val, 0, continuous_render_lab::max_stress_level);
@@ -633,6 +645,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             cfg.stress_level = app.stress_level;
             cfg.coarse_blur_enabled = app.coarse_blur_enabled;
             cfg.leading_edge_enabled = app.leading_edge_enabled;
+            cfg.cache_reuse_enabled = app.cache_reuse_enabled;
             cfg.overlay_enabled = app.overlay_enabled;
             cfg.vsync_enabled = app.vsync_enabled;
             cfg.hud = &hud;
@@ -705,8 +718,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                     exec.queue_gpu_us >= 0 ? exec.queue_gpu_us * 0.001 : 0.0,
                     exec.execute_gpu_us >= 0 ? exec.execute_gpu_us * 0.001 : 0.0,
                     exec.present_gpu_us >= 0 ? exec.present_gpu_us * 0.001 : 0.0,
-                    app.tile_budget_pct,
-                    app.leading_edge_enabled ? "ON" : "OFF");
+                    app.cache_reuse_enabled ? app.tile_budget_pct : 100,
+                    app.cache_reuse_enabled ? (app.leading_edge_enabled ? "ON" : "OFF") : "FULL");
                 std::snprintf(
                     line3,
                     sizeof(line3),
@@ -732,6 +745,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 app.tile_budget_pct,
                 app.coarse_blur_enabled,
                 app.leading_edge_enabled,
+                app.cache_reuse_enabled,
                 app.stress_level,
                 app.overlay_enabled,
                 app.vsync_enabled,

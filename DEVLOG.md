@@ -1,5 +1,15 @@
 # Development log
 
+## v0.2.2 — Add live Fullscreen vs. Persistent Cache toggle (`U` / `cache_reuse`) and apples-to-apples GPU scaling sweep
+
+- Added `cache_reuse` toggle (`U` hotkey and CLI `set <pid> cache_reuse on|off`) across `src/runtime_state.h`, `src/renderer.h`, `src/renderer.cpp`, `src/main.cpp`, `src/cli.cpp`, and `README.md` so 100% fullscreen (`3,600 / 3,600` tiles) updates can be benchmarked directly against persistent diff-only and 4D leading-edge modes on the same pipeline.
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, and a 5-point shader-load scaling sweep on **NVIDIA RTX Spark N1X** (`1280×720`, `16×16` tiles, `pacer=unlocked`, 40-frame mean total GPU µs):
+  - `stress=0`: Fullscreen `273 µs` (`exec: 40 µs`) vs. `LEAD_4D 18%` `264 µs` (`1.03×`) vs. `DIFF_DIRTY` `256 µs` (`1.07×`) vs. `SLOW_OBJ` `248 µs` (`1.10×`) — fixed `~220–245 µs` Feeder/Present floor dominates trivial shaders.
+  - `stress=8`: Fullscreen `857 µs` vs. `LEAD_4D` `410 µs` (`2.09×`) vs. `DIFF_DIRTY` `346 µs` (`2.48×`) vs. `SLOW_OBJ` `321 µs` (`2.67×`).
+  - `stress=16`: Fullscreen `1,402 µs` vs. `LEAD_4D` `433 µs` (`3.24×`) vs. `DIFF_DIRTY` `373 µs` (`3.76×`) vs. `SLOW_OBJ` `330 µs` (`4.25×`).
+  - `stress=32`: Fullscreen `2,691 µs` vs. `LEAD_4D` `691 µs` (`3.89×`) vs. `DIFF_DIRTY` `458 µs` (`5.88×`) vs. `SLOW_OBJ` `397 µs` (`6.78×`).
+  - `stress=64`: Fullscreen `5,100 µs` (`exec: 5,434 µs`) vs. `LEAD_4D` `1,195 µs` (`4.27×`, `exec: 888 µs`) vs. `DIFF_DIRTY` `681 µs` (`7.49×`) vs. `SLOW_OBJ` `498 µs` (`10.24×`, `exec: 258 µs` — `21×` shading reduction).
+
 ## v0.2.1 — Enforce Authoritative History Firewall (display-only velocity blur + per-pixel `blur_debt` post-motion sharpening wave)
 
 - Fixed persistent post-motion blur exposed during interactive manual camera moves (`shaders/tile_uarch.hlsl`, `shaders/present.hlsl`, `src/main.cpp`, `CMakeLists.txt`):

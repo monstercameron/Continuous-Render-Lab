@@ -61,6 +61,7 @@ struct RenderFrameConfig {
     std::int32_t stress_level = 0;
     bool coarse_blur_enabled = true;
     bool leading_edge_enabled = true;
+    bool cache_reuse_enabled = true;
     bool overlay_enabled = true;
     bool vsync_enabled = false;
     const HudOverlayState* hud = nullptr;

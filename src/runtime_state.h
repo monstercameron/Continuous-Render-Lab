@@ -36,6 +36,7 @@ enum class ControlCommand : WPARAM {
     step_frames = 16,
     capture_frame = 17,
     toggle_motion_demo = 18,
+    set_cache_reuse = 19,
 };
 
 enum class DemoScenario : std::int32_t {
@@ -203,6 +204,7 @@ struct RuntimeState {
     std::int32_t tile_budget_pct;
     std::int32_t coarse_blur_enabled;
     std::int32_t leading_edge_enabled;
+    std::int32_t cache_reuse_enabled;
     std::int32_t stress_level;
     std::int32_t overlay_enabled;
     std::int32_t vsync_enabled;

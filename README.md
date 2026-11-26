@@ -18,6 +18,7 @@ Interactive **4D Tile µarch Demo** implementing the core GPU tile pipeline in S
   - `S`: live **Tile Size & Shape** switcher (`16×16`, `8×8`, `32×32`, `4×16`, `16×4`, `8×16`, `16×8`) with zero GPU reallocation and live SRAM + invalidation amplification readout.
   - `B`: cycle tile admission budget (`18%`, `25%`, `10%`, `5%`, `50%`, `100%`).
   - `L`: toggle Leading-Edge 4D prioritization on/off (A/B compare!).
+  - `U`: toggle Persistent Cache Reuse on/off (`off` forces 100% fullscreen update every refresh for live perf/quality A/B!).
   - `F`: toggle Coarse Velocity Blur fallback on/off.
   - `O`: toggle 2D HUD + frametime graph. `P`: pause. `R`: reset. `-`/`=`: synthetic shader stress. `WASD`/`Q`/`E` + Arrow keys / Mouse drag / Right-click (`M`): manual camera.
 
