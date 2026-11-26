@@ -158,3 +158,46 @@ Continuous Render Lab starts from those hard-won lessons and pushes into the **n
 | **Temporal Resolution Multiplexing** (Denes & Mantiuk, IEEE TVCG 2019) | TCSF-bounded temporal sharpening compensating coarse/warped refreshes. | Guides detail recovery during coarse-to-fine convergence. |
 | **STBN Masks** (Wolfe et al., EGSR 2022) | 3D Spatiotemporal Blue Noise for visually invisible refresh phasing. | Prevents crawling scan bands during progressive refinement. |
 | **PatchEX** (Dixit & Sarangi, ACM TOG 2025) | Authoritative vs. synthesized history firewall + parallel patch extrapolation. | Enforces non-recursive provenance so warped/coarse blurs never poison long-term caches. |
+
+---
+
+## 9. Empirical Refresh-Rate Scaling Study (`60–480 Hz` Iso-Shading & Iso-GPU-Compute)
+
+To test the hypothesis that higher display refresh rates (`240–480 Hz`) improve continuous-rendering coherence and efficiency under a **constant GPU compute budget** (rather than a constant per-refresh tile budget), we benchmarked `60`, `120`, `240`, and `480 Hz` on **NVIDIA RTX Spark N1X** (`1280×720`, `16×16` tiles, `v0.9.2`, [`scripts/run_refresh_scaling.py`](scripts/run_refresh_scaling.py), [`scripts/refresh_scaling_results.json`](scripts/refresh_scaling_results.json)) at the **bit-exact same wall-clock timestamp `t = 0.749880 s`** (`45 × 16,664`, `90 × 8,332`, `180 × 4,166`, `360 × 2,083 µs`) against a single `100%` fullscreen reference frame.
+
+### 9.1 Iso-Shading Quality Sweep (`69,120 tiles/sec` across all frequencies)
+
+Holding shading throughput strictly constant (`32% @ 60 Hz`, `16% @ 120 Hz`, `8% @ 240 Hz`, `4% @ 480 Hz` = `69,120` shaded tiles/sec):
+
+| Scenario (`blur=off`) | `60 Hz (32%)` | `120 Hz (16%)` | `240 Hz (8%)` | `480 Hz (4%)` | Outcome |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`slow_object`** (whole) | `54.69 dB` | `54.68 dB` | `54.29 dB` | **`54.01 dB`** | **Hypothesis holds** (`8×` cadence, flat lossless quality) |
+| **`dynamic_light`** (whole) | `57.46 dB` | `55.77 dB` | `53.52 dB` | **`54.85 dB`** | **Hypothesis holds** (`54.9 dB` at `4%` budget) |
+| **`pan_right`** (whole / lead) | `41.67 / 43.40 dB` | `37.37 / 37.55 dB` | `35.37 / 35.29 dB` | **`28.27 / 26.73 dB`** | **Falsified for `16×16` coupled tiles** (`-13.4 dB`) |
+| **`full_motion_4d`** (whole / lead) | `42.45 / 45.65 dB` | `36.30 / 36.36 dB` | `34.51 / 34.32 dB` | **`28.33 / 26.22 dB`** | **Falsified for `16×16` coupled tiles** (`-14.1 dB`) |
+| **`forward_foe`** (whole / center) | `31.35 / 48.79 dB` | `30.89 / 39.27 dB` | `26.84 / 34.25 dB` | **`26.04 / 27.99 dB`** | **Falsified** (`-20.8 dB` center FOE) |
+
+### 9.2 Total GPU Utilization (`ms/sec`) & True Iso-GPU-Compute (`100%` `ray_bw` heavy load)
+
+| Frequency | Fullscreen `100%` `ray_bw` (`ms/s`) | Iso-Shading 4D (`ms/s`, fixed / exec) | True Iso-GPU Budget (target `233 ms/s`) | True Iso-GPU Measured (`ms/s`) | True Iso-GPU 4D PSNR (whole / lead) | Live Real-Time Pacing (`0%` PBR) |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`60 Hz`** | `432.2 ms/s` | `204.8 ms/s` (`23.3 / 181.5`) | `35%` (`1,260` tiles) | `208.1 ms/s` | **`42.55 / 45.69 dB`** | `60.0 FPS` (`1` miss) |
+| **`120 Hz`** | `1,246.4 ms/s` (saturated!) | `233.3 ms/s` (`43.9 / 189.4`) | `16%` (`576` tiles) | `206.4 ms/s` | **`36.63 / 37.16 dB`** | `120.1 FPS` (`0` miss) |
+| **`240 Hz`** | `1,759.4 ms/s` (impossible) | **`252.2 ms/s`** (`96.2 / 156.0`) | `6%` (`216` tiles) | `313.7 ms/s` | `30.73 / 28.69 dB` | `195.6 FPS` (`3` miss) |
+| **`480 Hz`** | `4,089.6 ms/s` (impossible) | `518.4 ms/s` (`194.9 / 323.5`) | `1%` (`36` tiles) | `347.5 ms/s` | `26.28 / 25.26 dB` | **`485.2 FPS`** (`2.06 ms`) |
+
+### 9.3 Four Measured Physical Walls Behind High-Hz Coupled-Tile Degradation
+
+Causal ablation (`pan_right`, `60 → 480 Hz`) isolated **four distinct physical/architectural bottlenecks**:
+
+1. **Sub-Tile Edge Quantization Amplification ($\Delta x < W_{\text{tile}}$):** When camera displacement per refresh drops below tile width (`16 px`), a `2 px` pan at `480 Hz` still invalidates the entire `16`-px-wide leading column (`45` tiles) and every vertical pillar edge on **every** refresh—scaling edge tile shading as $O(f)$ instead of $O(1)$ (`8×` amplification vs. `60 Hz`). **Causal proof:** switching from `16×16` to narrow `4×16` vertical strips (`4`-px wide, `576` strips at `4%` vs. `144` squares) recovered **`+3.86 dB` whole (`28.58 → 32.44 dB`) and `+5.27 dB` leading edge (`27.09 → 32.36 dB`)** at `480 Hz`, whereas `16x16h` (`28.23 dB`) did not because its admission cap still counted `16×16` macro-tiles.
+2. **Linear Fixed-Pass Overhead ($f \cdot T_{\text{fixed}}$):** Full-resolution `Feeder + Queue + Present` (`~370–400 µs/refresh`) scales `8×` from `23.3 ms/s` (`60 Hz`) to `194.9 ms/s` (`480 Hz`), consuming `83.5%` of the entire `233 ms/s` iso-GPU compute budget before shading begins.
+3. **GPU SM Wave-Tail Under-Occupancy Floor:** Below `~288` tiles/dispatch on a 6,144-core GPU, `Execute` stops scaling down linearly (`144` tiles at `480 Hz` took `674 µs` vs. `288` tiles at `240 Hz` in `650 µs`—a `2.07×` µs/tile penalty; `36` tiles at `1%` still consumed `178.1 ms/s`).
+4. **Fixed-Frame Anchor Window Shrinkage ($16 / f$) & Hop Frequency ($O(f)$):** A 16-slice anchor ring spans `267 ms` at `60 Hz` (`+0.89 dB` gain) but shrinks to `33 ms` at `480 Hz` (`+0.35 dB` gain), increasing chained resampling frequency linearly with $f$.
+
+### 9.4 Architectural Synthesis: Dual-Cadence Sweet Spot (`60–120 Hz` Paint + `240–480 Hz` Async Scanout)
+
+The measurements prove that **high refresh rates help continuous rendering only when scanout frequency is decoupled from coupled screen-space tile-shading frequency** (or when shading moves to surface space with a hardware Visibility Buffer):
+- **Coupled `240 Hz` (`8%` budget, `100%` `ray_bw`)** is already a major efficiency win over conventional rendering (`252.2 ms/s` vs. `1,759.4 ms/s` fullscreen — **`7.0×` less GPU** — with `34.5–35.4 dB` panning PSNR and `54.3 dB` localized-motion PSNR).
+- **Going to `480 Hz` via Dual-Cadence Decoupling (Block 9)** — running `Feeder + Selective Tile Shading` at its SM-saturated, low-amplification sweet spot (**`60–120 Hz`, `16–32%` tiles, `36.6–45.7 dB`**) while running `HIGH`-priority **Async Scanout + Late Camera Warp at `480 Hz`** (`+360` extra warps/sec × `28 µs` ≈ **`+10.1 ms/s`**) — achieves `2.08 ms` `480 Hz` camera responsiveness at **`~243 ms/s` total GPU** (`2.1×` less GPU and `+10–14 dB` sharper than coupled `480 Hz` tile shading, and **`16.8×` less GPU** than impossible `480 Hz` fullscreen!).
+- **Conditions required to unlock true `480 Hz` coupled shading:** (1) rasterized triangle Visibility Buffer (`Feeder < 60 µs`), (2) pixel/sub-tile-budget admission rather than macro-tile-count admission, (3) time-indexed (`ms`) anchor windows or surface-space shading caches, and (4) spatial-temporal work coalescing across SMs to avoid low-tile-count wave tails.

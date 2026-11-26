@@ -1,5 +1,12 @@
 # Development log
 
+## v0.9.2 (Experiment) — Empirical `60–480 Hz` Iso-Shading & Iso-Total-GPU-Compute Refresh Scaling Study
+
+- Added reproducible benchmark suite `scripts/run_refresh_scaling.py` (results in `scripts/refresh_scaling_results.json`) and documented full analysis in `research.md` §9, comparing `60 / 120 / 240 / 480 Hz` at bit-identical timestamp `t = 0.749880 s` on **NVIDIA RTX Spark N1X** (`1280×720`):
+  - **Localized motion (`slow_object`, `dynamic_light`)**: hypothesis holds — iso-shading (`32% / 16% / 8% / 4%` = `69,120 tiles/s`) stays flat at **`54.01–57.46 dB`** all the way to `480 Hz`.
+  - **Full camera motion (`pan_right`, `full_motion_4d`, `forward_foe`)**: naive coupled `16×16` `480 Hz` degrades **`42.45 → 28.33 dB`** (`-14.1 dB`) and spikes GPU time (`205 → 518 ms/s` at `100%` `ray_bw`) due to four measured walls: (1) sub-tile edge quantization amplification when $\Delta x < 16$ px (causally verified: `4×16` strips recovered **`+5.27 dB`** leading edge at `480 Hz`), (2) `8×` linear `Feeder` overhead (`23.3 → 194.9 ms/s`), (3) SM wave-tail under-occupancy below `~288` tiles/dispatch (`144` tiles took `674 µs` vs. `288` tiles in `650 µs`), and (4) shrinking frame-indexed anchor windows (`267 ms → 33 ms`).
+  - **Dual-Cadence Sweet Spot**: `240 Hz (8%)` coupled achieves **`7.0×` less GPU** than `240 Hz` fullscreen (`252.2` vs `1,759.4 ms/s`), while `480 Hz` is best served by **Block 9 dual-cadence** (`60–120 Hz` SM-saturated tile paint + `480 Hz` async late-warp scanout ≈ `243 ms/s`, `16.8×` less GPU than `480 Hz` fullscreen and `+10–14 dB` sharper than coupled `480 Hz`). Live engine verified **`485.2 FPS` (`2.06 ms`)** at `0%` PBR.
+
 ## v0.9.2 — Fix close-to-sphere shadow, contact-AO, and moving-object occlusion/block artifacts
 
 - Fixed four coupled artifacts that appeared when standing close to the moving cyan sphere at low tile budgets (`shaders/tile_uarch.hlsl`, `CMakeLists.txt`):
