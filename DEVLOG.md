@@ -1,5 +1,10 @@
 # Development log
 
+## v0.3.1 — Instant `G` / `tile_grid` toggle to view the clean rendered image without tile grid or update-highlight flicker
+
+- Added a dedicated 1-key **`G`** toggle (`tile_grid_enabled`, CLI `set <pid> tile_grid on|off`) across `src/runtime_state.h`, `src/renderer.h`, `src/renderer.cpp`, `shaders/present.hlsl`, `src/main.cpp`, `src/cli.cpp`, and `README.md`.
+- Toggling `G` off immediately switches the display compositor to the pure rendered image (`VIEW:CLEAN` in HUD), stripping away tile borders, colored update flashes, and the shifted-gaze ring while keeping live telemetry active; toggling `G` back on restores the previously selected diagnostic view.
+
 ## v0.3.0 — Auto-Calibrated `%`-of-Deadline Load Controller (`alu` & `ray_bw`), `F1–F5` presets, and `1%–150%` scaling proof
 
 - Added a two-point peak-boost **Auto-Calibrated `%`-of-Deadline Load Controller** (`LoadCalibrator` in `src/main.cpp`), dual load models in `shaders/tile_uarch.hlsl` (`alu` compute math vs. `ray_bw` 12-step multi-ray AO/shadow marches + `prev_color`/`prev_depth` texture fetches), hotkeys (`F1–F5` for `1%/25%/50%/99%/150%`, `K` to switch `alu`/`ray_bw`), CLI controls (`set <pid> load_pct`, `set <pid> load_kind`, `calibrate <pid>`, `resize <pid> <w> <h>`), and automated benchmark script `scripts/run_load_scaling_sweep.ps1`.

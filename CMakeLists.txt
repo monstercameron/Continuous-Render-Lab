@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ContinuousRenderLab VERSION 0.3.0 LANGUAGES CXX)
+project(ContinuousRenderLab VERSION 0.3.1 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "Continuous Render Lab currently requires Windows and Direct3D 12.")

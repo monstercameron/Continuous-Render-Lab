@@ -41,6 +41,7 @@ enum class ControlCommand : WPARAM {
     set_load_kind = 21,
     calibrate_load = 22,
     resize_window = 23,
+    set_tile_grid = 24,
 };
 
 enum class LoadKind : std::int32_t {
@@ -222,6 +223,7 @@ struct RuntimeState {
     std::int32_t coarse_blur_enabled;
     std::int32_t leading_edge_enabled;
     std::int32_t cache_reuse_enabled;
+    std::int32_t tile_grid_enabled;
     std::int32_t stress_level;
     std::int32_t load_pct;
     std::int32_t load_kind;

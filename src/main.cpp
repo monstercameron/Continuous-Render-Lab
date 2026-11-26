@@ -86,6 +86,7 @@ public:
         bool coarse_blur_enabled,
         bool leading_edge_enabled,
         bool cache_reuse_enabled,
+        bool tile_grid_enabled,
         std::int32_t stress_level,
         std::int32_t load_pct,
         continuous_render_lab::LoadKind load_kind,
@@ -111,6 +112,7 @@ public:
         std::atomic_ref<std::int32_t>(state_->coarse_blur_enabled).store(coarse_blur_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->leading_edge_enabled).store(leading_edge_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->cache_reuse_enabled).store(cache_reuse_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->tile_grid_enabled).store(tile_grid_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->stress_level).store(stress_level, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->load_pct).store(load_pct, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->load_kind).store(static_cast<std::int32_t>(load_kind), std::memory_order_release);
@@ -312,6 +314,7 @@ struct AppContext {
     bool coarse_blur_enabled = true;
     bool leading_edge_enabled = true;
     bool cache_reuse_enabled = true;
+    bool tile_grid_enabled = true;
     bool overlay_enabled = true;
     bool vsync_enabled = false;
     bool paused = false;
@@ -461,7 +464,12 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 return 0;
             }
             if (wparam == 'T' || wparam == 'V') {
+                app->tile_grid_enabled = true;
                 app->view = static_cast<continuous_render_lab::DiagnosticView>((static_cast<int>(app->view) + 1) % 4);
+                return 0;
+            }
+            if (wparam == 'G') {
+                app->tile_grid_enabled = !app->tile_grid_enabled;
                 return 0;
             }
             if (wparam == 'S') {
@@ -577,6 +585,9 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 case continuous_render_lab::ControlCommand::set_cache_reuse:
                     app->cache_reuse_enabled = (val != 0);
                     if (app->renderer) app->renderer->invalidate_cache();
+                    break;
+                case continuous_render_lab::ControlCommand::set_tile_grid:
+                    app->tile_grid_enabled = (val != 0);
                     break;
                 case continuous_render_lab::ControlCommand::set_stress_level:
                     app->load_pct = 0;
@@ -792,6 +803,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             cfg.coarse_blur_enabled = app.calibrator.active ? false : app.coarse_blur_enabled;
             cfg.leading_edge_enabled = app.leading_edge_enabled;
             cfg.cache_reuse_enabled = app.calibrator.active ? false : app.cache_reuse_enabled;
+            cfg.tile_grid_enabled = app.tile_grid_enabled;
             cfg.overlay_enabled = app.overlay_enabled;
             cfg.vsync_enabled = app.vsync_enabled;
             cfg.hud = &hud;
@@ -859,7 +871,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                     static_cast<double>(smoothed_interval_us) * 0.001,
                     continuous_render_lab::scenario_name(app.simulation.scenario()),
                     direction_label(snapshot.motion_4d.active_direction_index),
-                    continuous_render_lab::diagnostic_view_name(app.view));
+                    app.tile_grid_enabled ? continuous_render_lab::diagnostic_view_name(app.view) : "CLEAN");
                 std::snprintf(
                     line1,
                     sizeof(line1),
@@ -884,7 +896,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 std::snprintf(
                     line3,
                     sizeof(line3),
-                    "[SPC]4D [U]FULL [F1-F5]1-150%% [K]ALU/RAY [V]VIEW [S]SHAPE");
+                    "[SPC]4D [G]GRID [U]FULL [F1-F5]LOAD [K]ALU/RAY [S]SHAPE");
                 write_hud_line(hud.lines[0], line0);
                 write_hud_line(hud.lines[1], line1);
                 write_hud_line(hud.lines[2], line2);
@@ -907,6 +919,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 app.coarse_blur_enabled,
                 app.leading_edge_enabled,
                 app.cache_reuse_enabled,
+                app.tile_grid_enabled,
                 app.stress_level,
                 app.load_pct,
                 app.load_kind,

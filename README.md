@@ -14,6 +14,7 @@ Interactive **4D Tile µarch Demo** implementing the core GPU tile pipeline in S
 - **Interactive Controls**:
   - `SPACE`: toggle between **`slow_object`** (stationary camera + slow moving sphere — **only the moving object's tiles light up**) and **`full_motion_4d`** (full-screen 4-direction sweep `Right → Left → Up → Down` — **only the leading-edge tiles light up** while trailing edges starve and fast interiors fall back to coarse blur).
   - `1–7`: direct scenarios (`1` `slow_object`, `2` `full_motion_4d`, `3` `pan_right`, `4` `pan_left`, `5` `tilt_up`, `6` `tilt_down`, `7` `forward_foe`).
+  - `G`: instant toggle to hide/show the tile grid, update highlights, and shifted-gaze ring so you can view the pure rendered image (`CLEAN`) cleanly.
   - `V` / `T`: cycle diagnostic views (`tiles_4d`, `final`, `priority_4d`, `dims_split` 4-quadrant E/G/L/T breakdown).
   - `S`: live **Tile Size & Shape** switcher (`16×16`, `8×8`, `32×32`, `4×16`, `16×4`, `8×16`, `16×8`) with zero GPU reallocation and live SRAM + invalidation amplification readout.
   - `B`: cycle tile admission budget (`18%`, `25%`, `10%`, `5%`, `50%`, `100%`).

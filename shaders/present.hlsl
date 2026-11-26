@@ -300,12 +300,15 @@ float4 pixel_main(VertexOutput input) : SV_Target {
         }
     }
 
+    bool grid_overlay_on = visual_flags.y > 0.5;
     if (overlay_enabled && view_mode != 3) {
-        float2 gaze_ndc = lead_dir * (0.62 * motion_speed * (1.0 - foe_weight));
-        float2 gaze_px = float2(gaze_ndc.x * 0.5 + 0.5, 0.5 - gaze_ndc.y * 0.5) * viewport_size;
-        float gaze_dist = length(pixel_pos - gaze_px);
-        if (motion_speed > 0.04 && abs(gaze_dist - 16.0) < 1.5) {
-            output_color = float3(1.0, 0.90, 0.24);
+        if (grid_overlay_on) {
+            float2 gaze_ndc = lead_dir * (0.62 * motion_speed * (1.0 - foe_weight));
+            float2 gaze_px = float2(gaze_ndc.x * 0.5 + 0.5, 0.5 - gaze_ndc.y * 0.5) * viewport_size;
+            float gaze_dist = length(pixel_pos - gaze_px);
+            if (motion_speed > 0.04 && abs(gaze_dist - 16.0) < 1.5) {
+                output_color = float3(1.0, 0.90, 0.24);
+            }
         }
         float2 center_offset = abs(pixel_pos - viewport_size * 0.5);
         bool h_arm = center_offset.y < 1.0 && center_offset.x > 4.0 && center_offset.x < 12.0;

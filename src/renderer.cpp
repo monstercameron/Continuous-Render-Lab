@@ -828,7 +828,8 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     PresentConstantsData present_cb{};
     present_cb.viewport_and_flags[0] = static_cast<float>(viewport_width_);
     present_cb.viewport_and_flags[1] = static_cast<float>(viewport_height_);
-    present_cb.viewport_and_flags[2] = static_cast<float>(static_cast<std::int32_t>(config.diagnostic_view));
+    present_cb.viewport_and_flags[2] = static_cast<float>(
+        config.tile_grid_enabled ? static_cast<std::int32_t>(config.diagnostic_view) : static_cast<std::int32_t>(DiagnosticView::final_color));
     present_cb.viewport_and_flags[3] = config.overlay_enabled ? 1.0f : 0.0f;
     present_cb.motion_arrow_params[0] = config.snapshot.motion_4d.lead_dir_x;
     present_cb.motion_arrow_params[1] = config.snapshot.motion_4d.lead_dir_y;
@@ -839,6 +840,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     present_cb.tile_grid_params[2] = tiles_x;
     present_cb.tile_grid_params[3] = tiles_y;
     present_cb.visual_flags[0] = config.coarse_blur_enabled ? 1.0f : 0.0f;
+    present_cb.visual_flags[1] = config.tile_grid_enabled ? 1.0f : 0.0f;
 
     std::memcpy(mapped_present_constants_ + static_cast<std::size_t>(buffer_index) * present_constant_stride, &present_cb, sizeof(present_cb));
 

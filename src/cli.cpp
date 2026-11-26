@@ -86,7 +86,7 @@ int print_help() {
         << "\"set_keys\":{\"scenario\":[\"slow_object\",\"full_motion_4d\",\"pan_right\",\"pan_left\",\"tilt_up\",\"tilt_down\",\"forward_foe\",\"manual\"],"
         << "\"view\":[\"tiles_4d\",\"final\",\"priority_4d\",\"dims_split\"],"
         << "\"tile_shape\":[\"16x16\",\"8x8\",\"32x32\",\"4x16\",\"16x4\",\"8x16\",\"16x8\"],"
-        << "\"tile_budget\":\"1..100\",\"coarse_blur\":[\"on\",\"off\"],\"leading_edge\":[\"on\",\"off\"],\"cache_reuse\":[\"on\",\"off\"],"
+        << "\"tile_budget\":\"1..100\",\"coarse_blur\":[\"on\",\"off\"],\"leading_edge\":[\"on\",\"off\"],\"cache_reuse\":[\"on\",\"off\"],\"tile_grid\":[\"on\",\"off\"],"
         << "\"load_pct\":\"0..300\",\"load_kind\":[\"alu\",\"ray_bw\"],"
         << "\"stress\":\"0..64\",\"overlay\":[\"on\",\"off\"],\"vsync\":[\"on\",\"off\"],"
         << "\"pacer\":[\"deadline\",\"vsync_only\",\"unlocked\"],\"target_fps\":\"0..500\",\"fixed_dt_us\":\"0..100000\"}}\n";
@@ -203,6 +203,7 @@ int command_status(std::uint32_t pid) {
         << ",\"coarse_blur\":" << (std::atomic_ref<const std::int32_t>(s->coarse_blur_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"leading_edge\":" << (std::atomic_ref<const std::int32_t>(s->leading_edge_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"cache_reuse\":" << (std::atomic_ref<const std::int32_t>(s->cache_reuse_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"tile_grid\":" << (std::atomic_ref<const std::int32_t>(s->tile_grid_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"load\":{\"pct\":" << std::atomic_ref<const std::int32_t>(s->load_pct).load(std::memory_order_acquire)
         << ",\"kind\":\"" << continuous_render_lab::load_kind_name(static_cast<continuous_render_lab::LoadKind>(std::atomic_ref<const std::int32_t>(s->load_kind).load(std::memory_order_acquire))) << "\""
         << ",\"calibrated\":" << (std::atomic_ref<const std::int32_t>(s->load_calibrated).load(std::memory_order_acquire) != 0 ? "true" : "false")
@@ -332,6 +333,9 @@ int command_set(std::uint32_t pid, std::string_view key, std::string_view value)
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "cache_reuse") {
         cmd = continuous_render_lab::ControlCommand::set_cache_reuse;
+        encoded = (value == "on" || value == "1") ? 1 : 0;
+    } else if (key == "tile_grid") {
+        cmd = continuous_render_lab::ControlCommand::set_tile_grid;
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "load_pct") {
         cmd = continuous_render_lab::ControlCommand::set_load_pct;
