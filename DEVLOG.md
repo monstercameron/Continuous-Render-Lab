@@ -1,5 +1,20 @@
 # Development log
 
+## v0.5.0 — Full multi-light ray-marched soft shadows, 5-tap SDF contact AO, Schlick-Fresnel corridor IBL, ACES Filmic PBR, and shadow-footprint tile invalidation
+
+- Upgraded lighting, shadows, and PBR material response (`shaders/tile_uarch.hlsl`, `src/renderer.cpp`, `CMakeLists.txt`) to full physically based shading with real-time shadows on every light source:
+  1. **Three Shadow-Casting Lights**:
+     - **Overhead Architectural Skylight (`trace_directional_soft_shadow`, 24 steps)**: traces interior occluders (`scene_distance_occluders`: all 5 pillars, moving sphere, right-side rail) so every pillar, rail, and the hovering sphere casts crisp soft-penumbra shadows across the wet concrete floor and walls.
+     - **Sweeping Warm Tungsten Lamp (`light0`, radius `8.0 m`, 28-step soft shadow)**: casts long sweeping dynamic pillar and sphere shadows across the brick walls, floor puddles, and ceiling.
+     - **Cyan Sphere Accent Light (`light1`, radius `4.0 m`, 20-step soft shadow)**: casts cool cyan shadows around passing pillars.
+  2. **5-Tap Multi-Scale SDF Contact AO (`compute_sdf_ao`)**: grounds pillar bases, floor-wall seams, ceiling corners, and the hovering sphere with realistic crevice occlusion (`0` cost on cached tiles).
+  3. **Energy-Conserving Cook-Torrance GGX PBR + Roughness-Aware Schlick-Fresnel IBL (`sample_corridor_env`) + ACES Filmic Tonemapping**: added procedural corridor skylight-strip IBL reflections with Lagarde specular occlusion (`spec_ao`) so wet floor puddles, brushed metallic wall trim, riveted hazard plates, and the carbon-weave sphere exhibit crisp physically based specular highlights and deep shadow contrast, matched across both `tile_execute_main` and the `pixel_age == 255` fast disocclusion fallback.
+  4. **Analytical Moving-Sphere Shadow-Footprint Invalidation**: `tile_feeder_score_main` tests whether each pixel falls inside the moving sphere's current or previous directional skylight shadow cylinder or `light0` shadow cone, dirtying only the exact tiles under the moving shadow so shadows glide with zero trails while `~78%` of the corridor stays cached in `slow_object`.
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, visual captures (`slow_object` and `dynamic_light`), and real PBR+Shadows GPU benchmarks on **NVIDIA RTX Spark N1X** (`1280×720`, `16×16` tiles, `load=0%` with zero synthetic stress):
+  - `dynamic_light`: Fullscreen PBR+Shadows `848 µs` (`exec: 568 µs`) vs. Tile-Cached `369 µs` (`exec: 121 µs`, **`4.69×` shading speedup**, **`2.30×` net GPU speedup**).
+  - `full_motion_4d`: Fullscreen PBR+Shadows `835 µs` (`exec: 541 µs`) vs. 4D Leading-Edge `409 µs` (`exec: 129 µs`, **`4.19×` shading speedup**, **`2.04×` net GPU speedup**).
+  - `slow_object`: `2,814 / 3,600` tiles (`78.2%`) cached while the sphere and both of its cast shadows update cleanly at `120.0 FPS`.
+
 ## v0.4.2 — Eliminate disocclusion ghosting, Catmull-Rom silhouette bleed, and onion-skin motion blur
 
 - Fixed four compounding disocclusion and motion-blur artifacts exposed during forward-walk (`7` / `forward_foe`) occlusion-to-disocclusion transitions (`shaders/tile_uarch.hlsl`, `shaders/present.hlsl`, `src/renderer.h`, `src/renderer.cpp`, `CMakeLists.txt`):

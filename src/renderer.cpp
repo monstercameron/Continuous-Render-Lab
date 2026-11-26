@@ -1179,7 +1179,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     tile_cb.light0_pos_radius[0] = config.snapshot.light0_position.x;
     tile_cb.light0_pos_radius[1] = config.snapshot.light0_position.y;
     tile_cb.light0_pos_radius[2] = config.snapshot.light0_position.z;
-    tile_cb.light0_pos_radius[3] = 5.0f;
+    tile_cb.light0_pos_radius[3] = 8.0f;
     tile_cb.prev_light0_pos_inval[0] = config.snapshot.previous_light0_position.x;
     tile_cb.prev_light0_pos_inval[1] = config.snapshot.previous_light0_position.y;
     tile_cb.prev_light0_pos_inval[2] = config.snapshot.previous_light0_position.z;
@@ -1188,7 +1188,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     tile_cb.light1_pos_radius[0] = config.snapshot.ball_center.x;
     tile_cb.light1_pos_radius[1] = config.snapshot.ball_center.y;
     tile_cb.light1_pos_radius[2] = config.snapshot.ball_center.z;
-    tile_cb.light1_pos_radius[3] = 2.8f;
+    tile_cb.light1_pos_radius[3] = 4.0f;
     tile_cb.prev_light1_pos_pbr[0] = config.snapshot.previous_ball_center.x;
     tile_cb.prev_light1_pos_pbr[1] = config.snapshot.previous_ball_center.y;
     tile_cb.prev_light1_pos_pbr[2] = config.snapshot.previous_ball_center.z;
