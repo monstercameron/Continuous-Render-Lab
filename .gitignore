@@ -1,0 +1,7 @@
+/build/
+/out/
+/.vs/
+/captures/
+/third_party/
+*.user
+*.pdb
