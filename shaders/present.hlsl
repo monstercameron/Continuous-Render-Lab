@@ -234,32 +234,32 @@ float4 pixel_main(VertexOutput input) : SV_Target {
 
     bool blur_enabled = visual_flags.x > 0.5;
     float3 linear_scene = scene_color_texture.SampleLevel(linear_clamp_sampler, uv, 0).rgb;
-    if (blur_enabled && motion_speed > 0.18) {
+    if (blur_enabled && motion_speed > 0.10) {
         float2 ndc_px = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
         float rot_align = dot(ndc_px, lead_dir);
         float radial_dist = length(uv - 0.5);
-        float rot_blur = smoothstep(0.35, -0.45, rot_align);
-        float foe_blur = smoothstep(0.18, 0.70, radial_dist);
-        float blur_weight = lerp(rot_blur, foe_blur, foe_weight) * saturate((motion_speed - 0.18) * 1.35);
+        float rot_blur = smoothstep(0.45, -0.35, rot_align);
+        float foe_blur = smoothstep(0.12, 0.55, radial_dist);
+        float blur_weight = lerp(rot_blur, foe_blur, foe_weight) * saturate((motion_speed - 0.10) * 1.80);
         if (blur_weight > 0.02) {
             float center_depth = scene_depth_texture.SampleLevel(linear_clamp_sampler, uv, 0);
             float2 blur_axis = (foe_weight > 0.5)
                 ? normalize((uv - 0.5) + float2(1e-4, 1e-4))
                 : float2(lead_dir.x, -lead_dir.y);
-            float2 blur_step = blur_axis * (blur_weight * 0.0024);
+            float2 blur_step = blur_axis * (blur_weight * 0.0036);
             float jitter = frac(52.9829189 * frac(dot(pixel_pos, float2(0.06711056, 0.00583715)))) - 0.5;
             float3 accum_color = linear_scene;
             float accum_weight = 1.0;
             [unroll]
-            for (int tap = -4; tap <= 4; ++tap) {
+            for (int tap = -6; tap <= 6; ++tap) {
                 if (tap == 0) continue;
-                float t = (float)tap + jitter * 0.75;
+                float t = (float)tap + jitter * 0.85;
                 float2 tap_uv = saturate(uv + blur_step * t);
                 float tap_depth = scene_depth_texture.SampleLevel(linear_clamp_sampler, tap_uv, 0);
                 float rel_d = abs(tap_depth - center_depth) / max(min(tap_depth, center_depth), 0.35);
                 float depth_w = exp(-rel_d * 10.0);
-                float spatial_w = 1.0 - abs(t) * 0.15;
-                float w = depth_w * max(spatial_w, 0.1);
+                float spatial_w = 1.0 - abs(t) * 0.11;
+                float w = depth_w * max(spatial_w, 0.12);
                 accum_color += scene_color_texture.SampleLevel(linear_clamp_sampler, tap_uv, 0).rgb * w;
                 accum_weight += w;
             }

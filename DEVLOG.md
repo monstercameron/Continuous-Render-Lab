@@ -1,5 +1,13 @@
 # Development log
 
+## v0.5.2 — Boost depth-aware motion blur to 13-tap cinematic shutter span (`present.hlsl`)
+
+- Restored pronounced, realistic photographic motion blur in `shaders/present.hlsl` (`CMakeLists.txt` `0.5.2`) while keeping full depth-bilateral silhouette protection and zero onion-skin ghosting:
+  - Upgraded the display-only velocity blur from 9 taps (`±4`) to **13 taps (`±6`)** with a wider shutter span (`0.0036` per tap, `~55 px` full streak at peak motion), earlier speed engagement (`motion_speed > 0.10`, `1.8×` ramp), smoother leading-edge-to-trailing (`smoothstep(0.45, -0.35)`) and FOE radial (`smoothstep(0.12, 0.55)`) feathering, and `0.85×` IGN sub-tap jitter.
+- Verified zero code comments (`0` matches), zero-warning ARM64 Release + Debug builds, and live visual captures on **NVIDIA RTX Spark N1X** (`1280×720`, `120 Hz`):
+  - `full_motion_4d` (`speed=0.771`, `present: 170 µs`): razor-sharp `1×1` PBR leading edge seamlessly transitioning into pronounced silky horizontal motion blur across the trailing half with zero ghost lines.
+  - `forward_foe` (`speed=0.907`, `present: 184 µs`): crisp FOE center with pronounced radial peripheral motion blur and clean depth-isolated passing silhouettes.
+
 ## v0.5.1 — Fix ball-interior camera pass-through NaN/clipping, `light1` self-shadowing, Aaltonen soft shadows, corner fireflies, and effective-radius light invalidation
 
 - Refined lighting quality, shadow accuracy, and camera-object pass-through stability (`shaders/tile_uarch.hlsl`, `src/renderer.cpp`, `CMakeLists.txt`):
