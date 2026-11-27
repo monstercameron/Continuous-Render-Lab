@@ -1,5 +1,12 @@
 # Development log
 
+## v1.2.1 — Fix `S` backward movement, click-to-lock FPS mouse capture, and `ESC` mouse unlock
+
+- Fixed interactive camera & pointer controls in `src/main.cpp`:
+  1. **`S` Backward Movement**: wired `GetAsyncKeyState('S')` to `input.forward_axis -= 1.0f` and moved tile-shape cycling from `S` to `TAB` so `WASD` movement works without mutating tile shapes.
+  2. **Reliable FPS Mouse Lock**: clicking inside the viewport now locks and hides the cursor (`while (ShowCursor(FALSE) >= 0) {}`), clips and re-centers the cursor inside the client rect (`apply_mouse_clip_and_center` on lock, move, and resize), reads relative `WM_INPUT` raw mouse deltas with a centered `WM_MOUSEMOVE` fallback for touchpads/precision pointers, and fires on subsequent left-clicks while locked.
+  3. **`ESC` Unlock Only**: pressing `ESC` now reliably unlocks mouse look and restores the cursor (`while (ShowCursor(TRUE) < 0) {}`) without closing the application (even on key repeat); `WM_ACTIVATE(WA_INACTIVE)` and `WM_KILLFOCUS` also release mouse lock cleanly.
+
 ## v1.2.0 — Audit Hardening (Fence-Gated Publication, O(1) Anchor Slot-Gen Eviction, Obsolete Paint Cancellation, 128-Pose Ring, `GatherRed` Feeder, Zero-Settling `step_capture`), `720p–4K` Scaling, `255`-Instance Heavy Range & Equal-Compute `2×2` VRS Comparison
 
 - Addressed every code-solvable issue from the `v1.1.x` architectural audit plus the `720p–4K`, equal-compute baseline, and scene-complexity roadmap (`CMakeLists.txt`, `src/{job_system.cpp,runtime_state.h,cli.cpp,main.cpp,renderer.h,renderer.cpp,tactical_range.h,tactical_range.cpp}`, `shaders/{present,range_mesh,tile_uarch,range_tile_uarch}.hlsl`, `scripts/{run_temporal_perceptual_harness.py,run_v120_audit_suite.py}`):

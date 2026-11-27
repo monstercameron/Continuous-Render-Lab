@@ -493,27 +493,53 @@ struct AppContext {
     bool running = true;
     bool mouse_drag_active = false;
     bool mouse_look_locked = false;
+    bool raw_mouse_seen_this_frame = false;
     POINT last_mouse_pos{};
+    POINT mouse_lock_center_screen{};
     float accumulated_mouse_dx = 0.0f;
     float accumulated_mouse_dy = 0.0f;
 };
 
+void apply_mouse_clip_and_center(AppContext& app) {
+    if (!app.window) return;
+    RECT rect{};
+    if (!GetClientRect(app.window, &rect)) return;
+    POINT tl{rect.left, rect.top};
+    POINT br{rect.right, rect.bottom};
+    ClientToScreen(app.window, &tl);
+    ClientToScreen(app.window, &br);
+    RECT clip{tl.x, tl.y, br.x, br.y};
+    ClipCursor(&clip);
+    app.mouse_lock_center_screen = POINT{(tl.x + br.x) / 2, (tl.y + br.y) / 2};
+    SetCursorPos(app.mouse_lock_center_screen.x, app.mouse_lock_center_screen.y);
+}
+
 void set_mouse_look(AppContext& app, bool enabled) {
-    if (app.mouse_look_locked == enabled) return;
+    if (app.mouse_drag_active) {
+        app.mouse_drag_active = false;
+        ReleaseCapture();
+    }
+    if (app.mouse_look_locked == enabled) {
+        if (enabled) {
+            apply_mouse_clip_and_center(app);
+        } else {
+            ClipCursor(nullptr);
+            while (ShowCursor(TRUE) < 0) {}
+        }
+        return;
+    }
     app.mouse_look_locked = enabled;
+    app.raw_mouse_seen_this_frame = false;
+    app.accumulated_mouse_dx = 0.0f;
+    app.accumulated_mouse_dy = 0.0f;
     if (enabled) {
-        ShowCursor(FALSE);
-        RECT rect{};
-        GetClientRect(app.window, &rect);
-        POINT tl{rect.left, rect.top};
-        POINT br{rect.right, rect.bottom};
-        ClientToScreen(app.window, &tl);
-        ClientToScreen(app.window, &br);
-        RECT clip{tl.x, tl.y, br.x, br.y};
-        ClipCursor(&clip);
+        while (ShowCursor(FALSE) >= 0) {}
+        SetFocus(app.window);
+        apply_mouse_clip_and_center(app);
     } else {
+        app.range_ads_hold = false;
         ClipCursor(nullptr);
-        ShowCursor(TRUE);
+        while (ShowCursor(TRUE) < 0) {}
     }
 }
 
@@ -565,6 +591,18 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             app->mouse_drag_active = false;
             app->range_ads_hold = false;
             return 0;
+        case WM_ACTIVATE:
+            if (LOWORD(wparam) == WA_INACTIVE) {
+                set_mouse_look(*app, false);
+                app->mouse_drag_active = false;
+                app->range_ads_hold = false;
+            }
+            return 0;
+        case WM_MOVE:
+            if (app->mouse_look_locked) {
+                apply_mouse_clip_and_center(*app);
+            }
+            return 0;
         case WM_GETMINMAXINFO: {
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
             mmi->ptMaxTrackSize.x = 4200;
@@ -585,17 +623,17 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     if (app->publisher) {
                         app->publisher->record_event(continuous_render_lab::RuntimeEventType::swap_chain_resized, 0, static_cast<std::int32_t>(w));
                     }
+                    if (app->mouse_look_locked) {
+                        apply_mouse_clip_and_center(*app);
+                    }
                 }
             }
             return 0;
         case WM_LBUTTONDOWN:
-            if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range) {
-                app->tactical_range.request_fire();
-            }
             if (!app->mouse_look_locked) {
-                app->mouse_drag_active = true;
-                app->last_mouse_pos = POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-                SetCapture(hwnd);
+                set_mouse_look(*app, true);
+            } else if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                app->tactical_range.request_fire();
             }
             return 0;
         case WM_LBUTTONUP:
@@ -606,6 +644,9 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             return 0;
         case WM_RBUTTONDOWN:
             if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                if (!app->mouse_look_locked) {
+                    set_mouse_look(*app, true);
+                }
                 app->range_ads_hold = true;
             } else {
                 set_mouse_look(*app, !app->mouse_look_locked);
@@ -617,7 +658,20 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             }
             return 0;
         case WM_MOUSEMOVE:
-            if (app->mouse_drag_active && !app->mouse_look_locked) {
+            if (app->mouse_look_locked) {
+                POINT cur{};
+                if (GetCursorPos(&cur)) {
+                    const int dx = cur.x - app->mouse_lock_center_screen.x;
+                    const int dy = cur.y - app->mouse_lock_center_screen.y;
+                    if (dx != 0 || dy != 0) {
+                        if (!app->raw_mouse_seen_this_frame) {
+                            app->accumulated_mouse_dx += static_cast<float>(dx);
+                            app->accumulated_mouse_dy += static_cast<float>(dy);
+                        }
+                        SetCursorPos(app->mouse_lock_center_screen.x, app->mouse_lock_center_screen.y);
+                    }
+                }
+            } else if (app->mouse_drag_active) {
                 const POINT cur{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
                 app->accumulated_mouse_dx += static_cast<float>(cur.x - app->last_mouse_pos.x);
                 app->accumulated_mouse_dy += static_cast<float>(cur.y - app->last_mouse_pos.y);
@@ -631,9 +685,12 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 alignas(8) std::uint8_t buffer[128]{};
                 if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT, buffer, &size, sizeof(RAWINPUTHEADER)) == size) {
                     const auto* raw = reinterpret_cast<const RAWINPUT*>(buffer);
-                    if (raw->header.dwType == RIM_TYPEMOUSE && app->mouse_look_locked) {
+                    if (raw->header.dwType == RIM_TYPEMOUSE
+                        && app->mouse_look_locked
+                        && (raw->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
                         app->accumulated_mouse_dx += static_cast<float>(raw->data.mouse.lLastX);
                         app->accumulated_mouse_dy += static_cast<float>(raw->data.mouse.lLastY);
+                        app->raw_mouse_seen_this_frame = true;
                     }
                 }
             }
@@ -641,11 +698,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         }
         case WM_KEYDOWN: {
             if (wparam == VK_ESCAPE) {
-                if (app->mouse_look_locked) {
-                    set_mouse_look(*app, false);
-                } else {
-                    app->running = false;
-                }
+                set_mouse_look(*app, false);
                 return 0;
             }
             if (wparam == VK_SPACE) {
@@ -694,7 +747,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 if (app->renderer) app->renderer->invalidate_cache();
                 return 0;
             }
-            if (wparam == 'S') {
+            if (wparam == VK_TAB) {
                 app->tile_shape = static_cast<continuous_render_lab::TileShape>((static_cast<int>(app->tile_shape) + 1) % 8);
                 if (app->renderer) app->renderer->invalidate_cache();
                 return 0;
@@ -1036,7 +1089,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     HWND hwnd = CreateWindowExW(
         0,
         continuous_render_lab::window_class_name,
-        L"Continuous Render Lab - 4D Tile uArch Demo (SPACE: Motion | V: Views | S: Shapes | B: Budget)",
+        L"Continuous Render Lab - 4D Tile uArch Demo (Click: Mouse Lock | ESC: Unlock | WASD: Move | TAB: Shapes | B: Budget)",
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -1136,7 +1189,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             continuous_render_lab::ManualCameraInput input{};
             if (GetForegroundWindow() == hwnd) {
                 if (GetAsyncKeyState('W') & 0x8000) input.forward_axis += 1.0f;
-                if (GetAsyncKeyState('S') & 0x8000) {}
+                if (GetAsyncKeyState('S') & 0x8000) input.forward_axis -= 1.0f;
                 if (GetAsyncKeyState('D') & 0x8000) input.right_axis += 1.0f;
                 if (GetAsyncKeyState('A') & 0x8000) input.right_axis -= 1.0f;
                 if (GetAsyncKeyState('E') & 0x8000) input.vertical_axis += 1.0f;
@@ -1150,6 +1203,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             input.mouse_delta_y_px = app.accumulated_mouse_dy;
             app.accumulated_mouse_dx = 0.0f;
             app.accumulated_mouse_dy = 0.0f;
+            app.raw_mouse_seen_this_frame = false;
             if (app.simulation.take_manual_control_if_needed(input)) {
                 renderer.invalidate_cache();
             }
@@ -1346,7 +1400,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                     std::snprintf(
                         line3,
                         sizeof(line3),
-                        "[SPC]4D [8]DYNLT [G]CLN [N]ASYNC [H]GOV [S]SHP [F6]RANGE");
+                        "[SPC]4D [8]DYNLT [G]CLN [N]ASYNC [H]GOV [TAB]SHP [F6]RANGE");
                 }
                 write_hud_line(hud.lines[0], line0);
                 write_hud_line(hud.lines[1], line1);
