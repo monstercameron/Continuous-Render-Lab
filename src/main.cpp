@@ -472,7 +472,7 @@ struct AppContext {
     continuous_render_lab::Renderer* renderer = nullptr;
     RuntimeStatePublisher* publisher = nullptr;
     HWND window = nullptr;
-    continuous_render_lab::SceneMode scene_mode = continuous_render_lab::SceneMode::tactical_range;
+    continuous_render_lab::SceneMode scene_mode = continuous_render_lab::SceneMode::de_dust2;
     continuous_render_lab::DiagnosticView view = continuous_render_lab::DiagnosticView::tiles_4d;
     continuous_render_lab::TileShape tile_shape = continuous_render_lab::TileShape::square_16x16;
     continuous_render_lab::LoadKind load_kind = continuous_render_lab::LoadKind::alu;
@@ -871,14 +871,14 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             }
             if (wparam == VK_F6) {
                 const bool has_dust2 = app->renderer && app->renderer->dust2_map().loaded;
-                if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range) {
-                    app->scene_mode = has_dust2
-                        ? continuous_render_lab::SceneMode::de_dust2
-                        : continuous_render_lab::SceneMode::sdf_corridor;
-                } else if (app->scene_mode == continuous_render_lab::SceneMode::de_dust2) {
+                if (app->scene_mode == continuous_render_lab::SceneMode::de_dust2) {
+                    app->scene_mode = continuous_render_lab::SceneMode::tactical_range;
+                } else if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range) {
                     app->scene_mode = continuous_render_lab::SceneMode::sdf_corridor;
                 } else {
-                    app->scene_mode = continuous_render_lab::SceneMode::tactical_range;
+                    app->scene_mode = has_dust2
+                        ? continuous_render_lab::SceneMode::de_dust2
+                        : continuous_render_lab::SceneMode::tactical_range;
                 }
                 reset_active_scene(*app);
                 return 0;
@@ -1198,6 +1198,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             const auto& d2 = renderer.dust2_map();
             if (d2.loaded) {
                 app.tactical_range.set_dust2_collision_mesh(d2.vertices, d2.indices, d2.lod0_total_index_count);
+                app.scene_mode = continuous_render_lab::SceneMode::de_dust2;
+            } else {
+                app.scene_mode = continuous_render_lab::SceneMode::tactical_range;
             }
             reset_active_scene(app);
         }
@@ -1208,6 +1211,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
         app.renderer = &renderer;
         app.publisher = &publisher;
         app.pacer.refresh_display_timing(hwnd);
+        publisher.update_dust2_telemetry(renderer.dust2_map().loaded, renderer.dust2_octree_telemetry());
+        publisher.update_config(
+            app.scene_mode, app.simulation.scenario(), app.view, app.tile_shape, app.tile_budget_pct,
+            app.coarse_blur_enabled, app.leading_edge_enabled, app.cache_reuse_enabled, app.tile_grid_enabled,
+            app.pbr_enabled, app.light_inval_enabled, app.decoupled_light_enabled, app.anchor_reproj_enabled,
+            app.per_tile_pub_enabled, app.pixel_budget_enabled, app.time_anchor_enabled, app.persistent_sched_enabled,
+            renderer.anchor_vram_bytes(), 0u, renderer.cancelled_paint_jobs(), app.scene_density,
+            app.half_res_baseline_enabled, app.async_present_enabled, 0, 0, 0,
+            app.governor.enabled, app.governor.bypass_active, app.tile_budget_pct, 0,
+            app.stress_level, app.load_pct, app.load_kind, app.calibrator.calibrated, app.calibrator.active, 0u, 0, 0,
+            app.overlay_enabled, app.vsync_enabled, app.pacer.mode(), app.pacer.target_fps_override(),
+            app.pacer.target_period_us(), app.fixed_dt_us, renderer.directory_sram_bytes(app.tile_shape));
 
         continuous_render_lab::HudOverlayState hud{};
         hud.max_graph_ms = 20.0f;

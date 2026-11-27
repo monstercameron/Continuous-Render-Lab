@@ -2524,7 +2524,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     tile_cb.uarch_v2_flags[2] = 0u;
     tile_cb.uarch_v2_flags[3] = (config.persistent_sched_enabled ? 2u : 0u) | (config.half_res_baseline_enabled ? 4u : 0u);
     tile_cb.anchor_time_params[0] = static_cast<float>(config.snapshot.scene_time_seconds);
-    tile_cb.anchor_time_params[1] = 0.25f;
+    tile_cb.anchor_time_params[1] = 0.65f;
     tile_cb.anchor_time_params[2] = static_cast<float>(current_pool_base);
     tile_cb.anchor_time_params[3] = 0.0f;
 

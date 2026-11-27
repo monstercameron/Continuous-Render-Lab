@@ -452,9 +452,9 @@ public:
                 motion.active_direction_index = 5;
             }
 
-            motion.forward_foe_weight = (forward_mag > 0.12f && lead_mag < 0.25f)
-                ? std::clamp(forward_mag * 1.2f, 0.0f, 1.0f)
-                : 0.0f;
+            const float foe_strength = std::clamp((forward_mag - 0.10f) * 1.4f, 0.0f, 1.0f);
+            const float rot_dominance = std::clamp(lead_mag / (lead_mag + forward_mag + 0.08f), 0.0f, 1.0f);
+            motion.forward_foe_weight = foe_strength * (1.0f - rot_dominance);
             motion.motion_speed = std::clamp(total_speed, 0.0f, 1.0f);
             motion.angular_speed_deg_s = angular_rad_s * 57.2957795f;
             const float speed_delta = previous_speed_ - motion.motion_speed;

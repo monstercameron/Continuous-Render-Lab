@@ -74,7 +74,7 @@ struct RangeGeometryMeta {
 
 struct RenderFrameConfig {
     SceneSnapshot snapshot{};
-    SceneMode scene_mode = SceneMode::tactical_range;
+    SceneMode scene_mode = SceneMode::de_dust2;
     const TacticalRangeFrame* range_frame = nullptr;
     TileShape tile_shape = TileShape::square_16x16;
     DiagnosticView diagnostic_view = DiagnosticView::tiles_4d;
@@ -132,8 +132,8 @@ private:
     static constexpr UINT swap_chain_buffer_count = 2;
     static constexpr UINT cache_slot_count = 3;
     static constexpr UINT anchor_pose_count = 128;
-    static constexpr UINT anchor_pool_tiles_x = 128;
-    static constexpr UINT anchor_pool_tiles_y = 64;
+    static constexpr UINT anchor_pool_tiles_x = 256;
+    static constexpr UINT anchor_pool_tiles_y = 128;
     static constexpr UINT anchor_pool_capacity = anchor_pool_tiles_x * anchor_pool_tiles_y;
     static constexpr UINT persistent_worker_groups = 192;
     static constexpr UINT compute_descriptors_per_slot = 29;
@@ -338,7 +338,7 @@ private:
     float prev_muzzle_intensity_ = 0.0f;
     Float3 prev_muzzle_pos_{0.0f, 0.0f, 0.0f};
     double prev_range_scene_time_ = 0.0;
-    SceneMode last_scene_mode_ = SceneMode::tactical_range;
+    SceneMode last_scene_mode_ = SceneMode::de_dust2;
     bool paint_is_range_ = false;
     bool paint_is_dust2_ = false;
     std::array<RangeDrawCall, 16> inflight_transparent_draws_{};
