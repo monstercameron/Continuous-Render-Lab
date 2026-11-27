@@ -86,13 +86,9 @@ void EngineJobSystem::parallel_for(
             const std::size_t end = std::min(item_count, begin + grain);
             queue_.push_back([begin, end, &range_fn, &remaining, &done_mutex, &done_cv]() {
                 range_fn(begin, end);
-                bool finished = false;
-                {
-                    std::lock_guard<std::mutex> dl(done_mutex);
-                    --remaining;
-                    finished = (remaining == 0U);
-                }
-                if (finished) {
+                std::lock_guard<std::mutex> dl(done_mutex);
+                --remaining;
+                if (remaining == 0U) {
                     done_cv.notify_one();
                 }
             });

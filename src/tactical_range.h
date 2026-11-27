@@ -11,6 +11,7 @@ namespace continuous_render_lab {
 
 inline constexpr std::uint32_t k_range_target_count = 8;
 inline constexpr std::uint32_t k_range_casing_count = 12;
+inline constexpr std::uint32_t k_range_max_instances = 384;
 
 struct Mat4x4 {
     float m[16];
@@ -92,8 +93,8 @@ struct TacticalHudSnapshot {
 };
 
 struct TacticalRangeFrame {
-    std::array<RangeInstanceGpu, 64> instances;
-    std::array<RangeDrawCall, 64> draws;
+    std::array<RangeInstanceGpu, k_range_max_instances> instances;
+    std::array<RangeDrawCall, k_range_max_instances> draws;
     std::uint32_t draw_count = 0;
     TacticalHudSnapshot hud{};
 };
@@ -117,6 +118,8 @@ public:
         float ads_sight_y);
 
     void reset();
+    void set_scene_density(bool heavy);
+    bool is_heavy_scene() const;
     void set_ads_requested(bool active);
     void request_fire();
     void request_reload();

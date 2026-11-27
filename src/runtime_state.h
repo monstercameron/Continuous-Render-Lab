@@ -58,6 +58,9 @@ enum class ControlCommand : WPARAM {
     set_pixel_budget = 38,
     set_time_anchor = 39,
     set_persistent_sched = 40,
+    step_capture = 41,
+    set_scene_density = 42,
+    set_half_res_baseline = 43,
 };
 
 enum class SceneMode : std::int32_t {
@@ -283,6 +286,9 @@ struct RuntimeState {
     std::int32_t persistent_sched_enabled;
     std::uint32_t anchor_vram_bytes;
     std::uint32_t mid_paint_published_tiles;
+    std::uint64_t cancelled_paint_jobs;
+    std::int32_t scene_density;
+    std::int32_t half_res_baseline_enabled;
     std::int32_t async_present_enabled;
     std::int64_t async_paint_count;
     std::int64_t async_reused_presents;

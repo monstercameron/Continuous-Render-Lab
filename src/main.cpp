@@ -100,6 +100,9 @@ public:
         bool persistent_sched_enabled,
         std::uint32_t anchor_vram_bytes,
         std::uint32_t mid_paint_published_tiles,
+        std::uint64_t cancelled_paint_jobs,
+        std::int32_t scene_density,
+        bool half_res_baseline_enabled,
         bool async_present_enabled,
         std::int64_t async_paint_count,
         std::int64_t async_reused_presents,
@@ -145,6 +148,9 @@ public:
         std::atomic_ref<std::int32_t>(state_->persistent_sched_enabled).store(persistent_sched_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::uint32_t>(state_->anchor_vram_bytes).store(anchor_vram_bytes, std::memory_order_release);
         std::atomic_ref<std::uint32_t>(state_->mid_paint_published_tiles).store(mid_paint_published_tiles, std::memory_order_release);
+        std::atomic_ref<std::uint64_t>(state_->cancelled_paint_jobs).store(cancelled_paint_jobs, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->scene_density).store(scene_density, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->half_res_baseline_enabled).store(half_res_baseline_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->async_present_enabled).store(async_present_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int64_t>(state_->async_paint_count).store(async_paint_count, std::memory_order_release);
         std::atomic_ref<std::int64_t>(state_->async_reused_presents).store(async_reused_presents, std::memory_order_release);
@@ -471,6 +477,8 @@ struct AppContext {
     bool pixel_budget_enabled = true;
     bool time_anchor_enabled = true;
     bool persistent_sched_enabled = true;
+    std::int32_t scene_density = 0;
+    bool half_res_baseline_enabled = false;
     bool async_present_enabled = false;
     bool range_ads_hold = false;
     bool range_ads_cli = false;
@@ -557,6 +565,12 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             app->mouse_drag_active = false;
             app->range_ads_hold = false;
             return 0;
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
+            mmi->ptMaxTrackSize.x = 4200;
+            mmi->ptMaxTrackSize.y = 2400;
+            return 0;
+        }
         case WM_SIZE:
             if (wparam != SIZE_MINIMIZED && app->renderer) {
                 const UINT w = LOWORD(lparam);
@@ -966,6 +980,22 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 case continuous_render_lab::ControlCommand::set_persistent_sched:
                     app->persistent_sched_enabled = (val != 0);
                     break;
+                case continuous_render_lab::ControlCommand::step_capture: {
+                    const std::int32_t frames = std::clamp((val >> 16) & 0x7FFF, 1, 30000);
+                    const std::uint32_t tag = static_cast<std::uint32_t>(std::max(val & 0xFFFF, 1));
+                    app->pending_step_frames = std::max(0, app->pending_step_frames + frames);
+                    app->pending_capture_tag = tag;
+                    break;
+                }
+                case continuous_render_lab::ControlCommand::set_scene_density:
+                    app->scene_density = (val != 0) ? 1 : 0;
+                    app->tactical_range.set_scene_density(app->scene_density != 0);
+                    if (app->renderer) app->renderer->invalidate_cache();
+                    break;
+                case continuous_render_lab::ControlCommand::set_half_res_baseline:
+                    app->half_res_baseline_enabled = (val != 0);
+                    if (app->renderer) app->renderer->invalidate_cache();
+                    break;
             }
             if (app->publisher) {
                 app->publisher->record_event(continuous_render_lab::RuntimeEventType::config_updated, static_cast<std::int32_t>(cmd), val);
@@ -1093,8 +1123,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 
             double step_dt = std::clamp(static_cast<double>(raw_dt_us) * 1e-6, 0.0005, 0.05);
             bool effective_paused = app.paused;
+            bool did_step = false;
             if (app.pending_step_frames > 0) {
                 effective_paused = false;
+                did_step = true;
                 app.pending_step_frames -= 1;
             }
             if (app.fixed_dt_us > 0) {
@@ -1192,6 +1224,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             cfg.time_anchor_enabled = app.time_anchor_enabled;
             cfg.persistent_sched_enabled = app.persistent_sched_enabled;
             cfg.async_present_enabled = app.calibrator.active ? false : app.async_present_enabled;
+            cfg.freeze_cache_update = app.paused && !did_step && !app.calibrator.active;
+            cfg.half_res_baseline_enabled = app.calibrator.active ? false : app.half_res_baseline_enabled;
             cfg.overlay_enabled = app.overlay_enabled;
             cfg.vsync_enabled = app.vsync_enabled;
             cfg.hud = &hud;
@@ -1348,6 +1382,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 app.persistent_sched_enabled,
                 renderer.anchor_vram_bytes(),
                 exec.tile_metrics.mid_paint_published_tiles,
+                renderer.cancelled_paint_jobs(),
+                app.scene_density,
+                app.half_res_baseline_enabled,
                 app.async_present_enabled,
                 app.async_paint_count,
                 app.async_reused_presents,

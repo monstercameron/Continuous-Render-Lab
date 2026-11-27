@@ -268,7 +268,7 @@ float4 pixel_main(VertexOutput input) : SV_Target {
     if (per_tile_pub_active) {
         uint pub_word = tile_pub_dir_texture.Load(int3(tile_coord, 0));
         active_slot = min(pub_word & 3u, 2u);
-        uint pose_slot = (pub_word >> 2u) & 63u;
+        uint pose_slot = (pub_word >> 2u) & 127u;
         AnchorPoseGpu tp = anchor_poses[pose_slot];
         if (asuint(tp.fwd_gen.w) > 0u) {
             warp_pos_rcptany = tp.pos_rcptany;

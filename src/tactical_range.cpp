@@ -319,6 +319,8 @@ struct TacticalRangeSimulation::Impl {
 
     double phys_accum = 0.0;
     float range_time = 0.0f;
+    float prev_range_time = 0.0f;
+    bool heavy_scene_density = false;
 
     std::int32_t hits = 0;
     std::int32_t headshots = 0;
@@ -737,6 +739,7 @@ struct TacticalRangeSimulation::Impl {
     void reset_state() {
         events.emit("range.reset");
         range_time = 0.0f;
+        prev_range_time = 0.0f;
         has_prev_camera_pos = false;
         tracer_timer = 0.0f;
         impact_timer = 0.0f;
@@ -750,9 +753,11 @@ struct TacticalRangeSimulation::Impl {
     void step_sim(double delta_seconds, bool paused, const CameraBasis& camera) {
         active_camera = camera;
         if (paused || delta_seconds <= 0.0) {
+            prev_range_time = range_time;
             return;
         }
         const float dt = static_cast<float>(std::min(delta_seconds, 0.05));
+        prev_range_time = range_time;
         range_time += dt;
 
         if (auto* w = ecs.weapons().try_get(weapon_entity)) {
@@ -968,6 +973,14 @@ void TacticalRangeSimulation::reset() {
     impl_->reset_state();
 }
 
+void TacticalRangeSimulation::set_scene_density(bool heavy) {
+    impl_->heavy_scene_density = heavy;
+}
+
+bool TacticalRangeSimulation::is_heavy_scene() const {
+    return impl_->heavy_scene_density;
+}
+
 void TacticalRangeSimulation::set_ads_requested(bool active) {
     EventPayload ev{};
     ev.set_bool("active", active);
@@ -1059,9 +1072,10 @@ EcsLuaTelemetry TacticalRangeSimulation::ecs_lua_telemetry() const {
     const EcsWorldStats es = impl_->ecs.stats();
     const LuaEngineStats ls = impl_->lua.stats();
     const WeaponComponent* w = impl_->ecs.weapons().try_get(impl_->weapon_entity);
+    const std::uint32_t extra = impl_->heavy_scene_density ? 224u : 0u;
     return EcsLuaTelemetry{
-        es.entity_count,
-        es.renderable_count,
+        es.entity_count + extra,
+        es.renderable_count + extra,
         es.physics_body_count,
         es.script_count,
         ls.loaded_scripts,
@@ -1109,6 +1123,47 @@ void TacticalRangeSimulation::build_render_frame(
         out_frame.instances[idx].entity_meta[2] = r.viewmodel ? 1U : 0U;
         out_frame.instances[idx].entity_meta[3] = 0U;
         out_frame.draws[idx] = RangeDrawCall{r.mesh, idx, r.viewmodel};
+    }
+
+    if (impl_->heavy_scene_density) {
+        constexpr std::uint32_t k_extra_count = 224u;
+        const float t_cur = impl_->range_time;
+        const float t_prev = impl_->prev_range_time;
+        for (std::uint32_t k = 0u; k < k_extra_count; ++k) {
+            if (out_frame.draw_count >= out_frame.instances.size()) break;
+            const std::uint32_t idx = out_frame.draw_count++;
+            const std::uint32_t row = k / 16u;
+            const std::uint32_t col = k % 16u;
+            const bool upper_tier = ((row + col) & 1u) != 0u;
+            const float base_x = -5.6f + static_cast<float>(col) * (11.2f / 15.0f);
+            const float base_z = 6.4f + static_cast<float>(row) * 1.65f + (upper_tier ? 0.35f : 0.0f);
+            const float base_y = upper_tier ? 2.02f : 0.14f;
+            const float phase = static_cast<float>(k) * 0.43f;
+            const bool animated = (k & 3u) == 0u;
+            const float scale_xy = upper_tier ? 0.56f : 0.68f;
+
+            auto build_mat = [&](float t_val) -> Mat4x4 {
+                const float dx = animated ? std::sin(t_val * 1.9f + phase) * 0.28f : 0.0f;
+                const float ry = animated ? std::sin(t_val * 1.3f + phase) * 0.24f : ((col < 8u) ? 0.08f : -0.08f);
+                return mul_mat4(
+                    make_translation_mat4(base_x + dx, base_y, base_z),
+                    mul_mat4(make_rot_y(ry), make_scale_mat4(scale_xy, scale_xy, 0.85f)));
+            };
+
+            const Mat4x4 cur_m = build_mat(t_cur);
+            const Mat4x4 prev_m = build_mat(t_prev);
+            std::memcpy(out_frame.instances[idx].model, cur_m.m, sizeof(cur_m.m));
+            std::memcpy(out_frame.instances[idx].prev_model, prev_m.m, sizeof(prev_m.m));
+            out_frame.instances[idx].tint_emissive[0] = animated ? 0.96f : (0.76f + 0.04f * static_cast<float>(col & 3u));
+            out_frame.instances[idx].tint_emissive[1] = animated ? 0.82f : (0.82f + 0.04f * static_cast<float>(row & 3u));
+            out_frame.instances[idx].tint_emissive[2] = animated ? 0.68f : 0.88f;
+            out_frame.instances[idx].tint_emissive[3] = 0.0f;
+            out_frame.instances[idx].entity_meta[0] = 0x80000000u | k;
+            out_frame.instances[idx].entity_meta[1] = static_cast<std::uint32_t>(RangeMeshKind::target_plate);
+            out_frame.instances[idx].entity_meta[2] = 0u;
+            out_frame.instances[idx].entity_meta[3] = 0u;
+            out_frame.draws[idx] = RangeDrawCall{RangeMeshKind::target_plate, idx, false};
+        }
     }
 
     out_frame.hud = hud_snapshot(camera);

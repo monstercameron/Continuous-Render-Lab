@@ -1,0 +1,457 @@
+{
+  "hw_counters_tools": {
+    "ncu_available": true,
+    "pixtool_available": false
+  },
+  "resolution_scaling": {
+    "range": {
+      "720p": {
+        "full_100": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 131.0,
+          "queue_us": 2.0,
+          "execute_us": 445.0,
+          "present_us": 27.0,
+          "total_gpu_us": 605.0,
+          "shaded_tiles_pct": 100.0,
+          "cached_tiles_pct": 0.0,
+          "shaded_pixels": 921600,
+          "anchor_vram_mb": 24.91,
+          "dir_sram_kb": 84.4,
+          "ecs_renderables": 31
+        },
+        "selective_18": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 250.0,
+          "queue_us": 3.0,
+          "execute_us": 100.0,
+          "present_us": 28.0,
+          "total_gpu_us": 381.0,
+          "shaded_tiles_pct": 18.0,
+          "cached_tiles_pct": 36.72,
+          "shaded_pixels": 165888,
+          "anchor_vram_mb": 24.91,
+          "dir_sram_kb": 84.4,
+          "ecs_renderables": 31
+        },
+        "execute_speedup": 4.45,
+        "total_speedup": 1.59
+      },
+      "1080p": {
+        "full_100": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 306.0,
+          "queue_us": 3.0,
+          "execute_us": 1052.0,
+          "present_us": 60.0,
+          "total_gpu_us": 1421.0,
+          "shaded_tiles_pct": 100.0,
+          "cached_tiles_pct": 0.0,
+          "shaded_pixels": 2073600,
+          "anchor_vram_mb": 26.02,
+          "dir_sram_kb": 191.2,
+          "ecs_renderables": 31
+        },
+        "selective_18": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 545.0,
+          "queue_us": 5.0,
+          "execute_us": 208.0,
+          "present_us": 72.0,
+          "total_gpu_us": 830.0,
+          "shaded_tiles_pct": 17.87,
+          "cached_tiles_pct": 45.42,
+          "shaded_pixels": 367104,
+          "anchor_vram_mb": 26.02,
+          "dir_sram_kb": 191.2,
+          "ecs_renderables": 31
+        },
+        "execute_speedup": 5.06,
+        "total_speedup": 1.71
+      },
+      "1440p": {
+        "full_100": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 571.0,
+          "queue_us": 4.0,
+          "execute_us": 1944.0,
+          "present_us": 136.0,
+          "total_gpu_us": 2655.0,
+          "shaded_tiles_pct": 100.0,
+          "cached_tiles_pct": 0.0,
+          "shaded_pixels": 3686400,
+          "anchor_vram_mb": 27.55,
+          "dir_sram_kb": 337.5,
+          "ecs_renderables": 31
+        },
+        "selective_18": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 973.0,
+          "queue_us": 8.0,
+          "execute_us": 396.0,
+          "present_us": 153.0,
+          "total_gpu_us": 1530.0,
+          "shaded_tiles_pct": 18.0,
+          "cached_tiles_pct": 47.07,
+          "shaded_pixels": 663552,
+          "anchor_vram_mb": 27.55,
+          "dir_sram_kb": 337.5,
+          "ecs_renderables": 31
+        },
+        "execute_speedup": 4.91,
+        "total_speedup": 1.74
+      },
+      "4K": {
+        "full_100": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 1238.0,
+          "queue_us": 6.0,
+          "execute_us": 3913.0,
+          "present_us": 1157.0,
+          "total_gpu_us": 6314.0,
+          "shaded_tiles_pct": 100.0,
+          "cached_tiles_pct": 0.0,
+          "shaded_pixels": 8294400,
+          "anchor_vram_mb": 31.94,
+          "dir_sram_kb": 759.4,
+          "ecs_renderables": 31
+        },
+        "selective_18": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 2397.0,
+          "queue_us": 10.0,
+          "execute_us": 768.0,
+          "present_us": 340.0,
+          "total_gpu_us": 3515.0,
+          "shaded_tiles_pct": 18.0,
+          "cached_tiles_pct": 47.45,
+          "shaded_pixels": 1492992,
+          "anchor_vram_mb": 31.94,
+          "dir_sram_kb": 759.4,
+          "ecs_renderables": 31
+        },
+        "execute_speedup": 5.1,
+        "total_speedup": 1.8
+      }
+    },
+    "corridor": {
+      "720p": {
+        "full_100": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 267.0,
+          "queue_us": 2.0,
+          "execute_us": 664.0,
+          "present_us": 31.0,
+          "total_gpu_us": 964.0,
+          "shaded_tiles_pct": 100.0,
+          "cached_tiles_pct": 0.0,
+          "shaded_pixels": 921600,
+          "anchor_vram_mb": 24.91,
+          "dir_sram_kb": 84.4,
+          "ecs_renderables": 31
+        },
+        "selective_18": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 347.0,
+          "queue_us": 3.0,
+          "execute_us": 130.0,
+          "present_us": 30.0,
+          "total_gpu_us": 510.0,
+          "shaded_tiles_pct": 18.0,
+          "cached_tiles_pct": 39.56,
+          "shaded_pixels": 165888,
+          "anchor_vram_mb": 24.91,
+          "dir_sram_kb": 84.4,
+          "ecs_renderables": 31
+        },
+        "execute_speedup": 5.11,
+        "total_speedup": 1.89
+      },
+      "1080p": {
+        "full_100": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 590.0,
+          "queue_us": 4.0,
+          "execute_us": 1502.0,
+          "present_us": 341.0,
+          "total_gpu_us": 2437.0,
+          "shaded_tiles_pct": 100.0,
+          "cached_tiles_pct": 0.0,
+          "shaded_pixels": 2073600,
+          "anchor_vram_mb": 26.02,
+          "dir_sram_kb": 191.2,
+          "ecs_renderables": 31
+        },
+        "selective_18": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 745.0,
+          "queue_us": 5.0,
+          "execute_us": 340.0,
+          "present_us": 75.0,
+          "total_gpu_us": 1165.0,
+          "shaded_tiles_pct": 17.87,
+          "cached_tiles_pct": 30.64,
+          "shaded_pixels": 367488,
+          "anchor_vram_mb": 26.02,
+          "dir_sram_kb": 191.2,
+          "ecs_renderables": 31
+        },
+        "execute_speedup": 4.42,
+        "total_speedup": 2.09
+      },
+      "1440p": {
+        "full_100": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 1056.0,
+          "queue_us": 4.0,
+          "execute_us": 2102.0,
+          "present_us": 834.0,
+          "total_gpu_us": 3996.0,
+          "shaded_tiles_pct": 100.0,
+          "cached_tiles_pct": 0.0,
+          "shaded_pixels": 3686400,
+          "anchor_vram_mb": 27.55,
+          "dir_sram_kb": 337.5,
+          "ecs_renderables": 31
+        },
+        "selective_18": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 1515.0,
+          "queue_us": 6.0,
+          "execute_us": 479.0,
+          "present_us": 448.0,
+          "total_gpu_us": 2448.0,
+          "shaded_tiles_pct": 18.0,
+          "cached_tiles_pct": 38.68,
+          "shaded_pixels": 663552,
+          "anchor_vram_mb": 27.55,
+          "dir_sram_kb": 337.5,
+          "ecs_renderables": 31
+        },
+        "execute_speedup": 4.39,
+        "total_speedup": 1.63
+      },
+      "4K": {
+        "full_100": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 2688.0,
+          "queue_us": 7.0,
+          "execute_us": 6594.0,
+          "present_us": 2893.0,
+          "total_gpu_us": 12182.0,
+          "shaded_tiles_pct": 100.0,
+          "cached_tiles_pct": 0.0,
+          "shaded_pixels": 8294400,
+          "anchor_vram_mb": 31.94,
+          "dir_sram_kb": 759.4,
+          "ecs_renderables": 31
+        },
+        "selective_18": {
+          "width": 0,
+          "height": 0,
+          "feeder_us": 3481.0,
+          "queue_us": 10.0,
+          "execute_us": 1192.0,
+          "present_us": 1075.0,
+          "total_gpu_us": 5758.0,
+          "shaded_tiles_pct": 18.0,
+          "cached_tiles_pct": 34.1,
+          "shaded_pixels": 1492992,
+          "anchor_vram_mb": 31.94,
+          "dir_sram_kb": 759.4,
+          "ecs_renderables": 31
+        },
+        "execute_speedup": 5.53,
+        "total_speedup": 2.12
+      }
+    }
+  },
+  "equal_compute_vrs_2x2_vs_4d": {
+    "range_pan": {
+      "vrs_2x2_25pct": {
+        "psnr_mean_db": 25.21,
+        "ssim_mean": 0.8344,
+        "shaded_pixels": 230400,
+        "shaded_px_pct": 25.0,
+        "total_gpu_us": 552.0,
+        "execute_us": 387.0
+      },
+      "selective_4d_18pct": {
+        "psnr_mean_db": 29.05,
+        "ssim_mean": 0.8853,
+        "shaded_pixels": 165888,
+        "shaded_px_pct": 18.0,
+        "total_gpu_us": 398.0,
+        "execute_us": 103.0
+      },
+      "psnr_advantage_db": 3.85,
+      "ssim_advantage": 0.051
+    },
+    "range_foe": {
+      "vrs_2x2_25pct": {
+        "psnr_mean_db": 26.52,
+        "ssim_mean": 0.8481,
+        "shaded_pixels": 230400,
+        "shaded_px_pct": 25.0,
+        "total_gpu_us": 558.0,
+        "execute_us": 400.0
+      },
+      "selective_4d_18pct": {
+        "psnr_mean_db": 43.79,
+        "ssim_mean": 0.9951,
+        "shaded_pixels": 31488,
+        "shaded_px_pct": 3.4,
+        "total_gpu_us": 215.0,
+        "execute_us": 31.0
+      },
+      "psnr_advantage_db": 17.27,
+      "ssim_advantage": 0.147
+    },
+    "corridor_pan": {
+      "vrs_2x2_25pct": {
+        "psnr_mean_db": 33.26,
+        "ssim_mean": 0.9526,
+        "shaded_pixels": 230400,
+        "shaded_px_pct": 25.0,
+        "total_gpu_us": 981.0,
+        "execute_us": 674.0
+      },
+      "selective_4d_18pct": {
+        "psnr_mean_db": 37.89,
+        "ssim_mean": 0.9854,
+        "shaded_pixels": 165888,
+        "shaded_px_pct": 18.0,
+        "total_gpu_us": 552.0,
+        "execute_us": 152.0
+      },
+      "psnr_advantage_db": 4.63,
+      "ssim_advantage": 0.0328
+    },
+    "corridor_slow": {
+      "vrs_2x2_25pct": {
+        "psnr_mean_db": 32.44,
+        "ssim_mean": 0.9333,
+        "shaded_pixels": 230400,
+        "shaded_px_pct": 25.0,
+        "total_gpu_us": 1033.0,
+        "execute_us": 690.0
+      },
+      "selective_4d_18pct": {
+        "psnr_mean_db": 52.09,
+        "ssim_mean": 0.9997,
+        "shaded_pixels": 100864,
+        "shaded_px_pct": 10.9,
+        "total_gpu_us": 404.0,
+        "execute_us": 85.0
+      },
+      "psnr_advantage_db": 19.64,
+      "ssim_advantage": 0.0663
+    }
+  },
+  "scene_complexity_scaling": {
+    "standard": {
+      "renderables": 31,
+      "full_100": {
+        "width": 0,
+        "height": 0,
+        "feeder_us": 140.0,
+        "queue_us": 2.0,
+        "execute_us": 480.0,
+        "present_us": 27.0,
+        "total_gpu_us": 649.0,
+        "shaded_tiles_pct": 100.0,
+        "cached_tiles_pct": 0.0,
+        "shaded_pixels": 921600,
+        "anchor_vram_mb": 24.91,
+        "dir_sram_kb": 84.4,
+        "ecs_renderables": 31
+      },
+      "selective_18": {
+        "width": 0,
+        "height": 0,
+        "feeder_us": 249.0,
+        "queue_us": 4.0,
+        "execute_us": 107.0,
+        "present_us": 29.0,
+        "total_gpu_us": 389.0,
+        "shaded_tiles_pct": 18.0,
+        "cached_tiles_pct": 36.28,
+        "shaded_pixels": 165888,
+        "anchor_vram_mb": 24.91,
+        "dir_sram_kb": 84.4,
+        "ecs_renderables": 31
+      },
+      "total_speedup": 1.67,
+      "execute_speedup": 4.49,
+      "psnr_db": 29.33,
+      "ssim": 0.881
+    },
+    "heavy": {
+      "renderables": 255,
+      "full_100": {
+        "width": 0,
+        "height": 0,
+        "feeder_us": 142.0,
+        "queue_us": 3.0,
+        "execute_us": 480.0,
+        "present_us": 29.0,
+        "total_gpu_us": 654.0,
+        "shaded_tiles_pct": 100.0,
+        "cached_tiles_pct": 0.0,
+        "shaded_pixels": 921600,
+        "anchor_vram_mb": 24.91,
+        "dir_sram_kb": 84.4,
+        "ecs_renderables": 255
+      },
+      "selective_18": {
+        "width": 0,
+        "height": 0,
+        "feeder_us": 268.0,
+        "queue_us": 4.0,
+        "execute_us": 105.0,
+        "present_us": 29.0,
+        "total_gpu_us": 406.0,
+        "shaded_tiles_pct": 18.0,
+        "cached_tiles_pct": 27.33,
+        "shaded_pixels": 165888,
+        "anchor_vram_mb": 24.91,
+        "dir_sram_kb": 84.4,
+        "ecs_renderables": 255
+      },
+      "total_speedup": 1.61,
+      "execute_speedup": 4.57,
+      "psnr_db": 23.78,
+      "ssim": 0.8547
+    }
+  },
+  "obsolete_paint_cancellation": {
+    "cancelled_jobs_triggered": 7,
+    "present_hz": 119.7,
+    "async_paint_hz": 29.9,
+    "max_mid_paint_published_tiles": 1347,
+    "reused_presents": 252
+  },
+  "pose_retention_480hz_128slots": {
+    "simulated_ms": 260.4,
+    "anchor_pose_slots": 128,
+    "retention_capacity_ms_at_480hz": 266.7,
+    "anchor_vram_mb": 24.91,
+    "psnr_at_260ms_db": 28.55,
+    "ssim_at_260ms": 0.8499
+  }
+}

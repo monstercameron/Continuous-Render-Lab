@@ -82,8 +82,8 @@ int print_help() {
     std::cout
         << "{\"ok\":true,\"schema_version\":2,\"app\":\"continuous_render_cli\",\"version\":\""
         << CONTINUOUS_RENDER_VERSION
-        << "\",\"commands\":[\"help\",\"version\",\"capabilities\",\"start\",\"instances\",\"status\",\"trace\",\"set\",\"toggle\",\"calibrate\",\"resize\",\"pause\",\"resume\",\"reset\",\"step\",\"capture\",\"fire\",\"reload\",\"ads\",\"lua_reload\",\"stop\"],"
-        << "\"set_keys\":{\"scene\":[\"range\",\"corridor\"],\"scenario\":[\"slow_object\",\"full_motion_4d\",\"pan_right\",\"pan_left\",\"tilt_up\",\"tilt_down\",\"forward_foe\",\"dynamic_light\",\"manual\"],"
+        << "\",\"commands\":[\"help\",\"version\",\"capabilities\",\"start\",\"instances\",\"status\",\"trace\",\"set\",\"toggle\",\"calibrate\",\"resize\",\"pause\",\"resume\",\"reset\",\"step\",\"capture\",\"step_capture\",\"fire\",\"reload\",\"ads\",\"lua_reload\",\"stop\"],"
+        << "\"set_keys\":{\"scene\":[\"range\",\"corridor\"],\"scene_density\":[\"standard\",\"heavy\"],\"half_res_baseline\":[\"on\",\"off\"],\"scenario\":[\"slow_object\",\"full_motion_4d\",\"pan_right\",\"pan_left\",\"tilt_up\",\"tilt_down\",\"forward_foe\",\"dynamic_light\",\"manual\"],"
         << "\"view\":[\"tiles_4d\",\"final\",\"priority_4d\",\"dims_split\"],"
         << "\"tile_shape\":[\"16x16\",\"8x8\",\"32x32\",\"4x16\",\"16x4\",\"8x16\",\"16x8\",\"16x16h\"],"
         << "\"tile_budget\":\"1..100\",\"coarse_blur\":[\"on\",\"off\"],\"leading_edge\":[\"on\",\"off\"],\"cache_reuse\":[\"on\",\"off\"],\"tile_grid\":[\"on\",\"off\"],\"pbr\":[\"on\",\"off\"],\"light_inval\":[\"on\",\"off\"],\"decoupled_light\":[\"on\",\"off\"],\"anchor_reproj\":[\"on\",\"off\"],\"per_tile_pub\":[\"on\",\"off\"],\"pixel_budget\":[\"on\",\"off\"],\"time_anchor\":[\"on\",\"off\"],\"persistent_sched\":[\"on\",\"off\"],\"async_present\":[\"on\",\"off\"],\"governor\":[\"on\",\"off\"],"
@@ -215,6 +215,9 @@ int command_status(std::uint32_t pid) {
         << ",\"persistent_sched\":" << (std::atomic_ref<const std::int32_t>(s->persistent_sched_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"anchor_vram_bytes\":" << std::atomic_ref<const std::uint32_t>(s->anchor_vram_bytes).load(std::memory_order_acquire)
         << ",\"mid_paint_published_tiles\":" << std::atomic_ref<const std::uint32_t>(s->mid_paint_published_tiles).load(std::memory_order_acquire)
+        << ",\"cancelled_paint_jobs\":" << std::atomic_ref<const std::uint64_t>(s->cancelled_paint_jobs).load(std::memory_order_acquire)
+        << ",\"scene_density\":\"" << (std::atomic_ref<const std::int32_t>(s->scene_density).load(std::memory_order_acquire) != 0 ? "heavy" : "standard") << "\""
+        << ",\"half_res_baseline\":" << (std::atomic_ref<const std::int32_t>(s->half_res_baseline_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"async_scanout\":{\"enabled\":" << (std::atomic_ref<const std::int32_t>(s->async_present_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"paint_count\":" << std::atomic_ref<const std::int64_t>(s->async_paint_count).load(std::memory_order_acquire)
         << ",\"reused_presents\":" << std::atomic_ref<const std::int64_t>(s->async_reused_presents).load(std::memory_order_acquire)
@@ -410,6 +413,12 @@ int command_set(std::uint32_t pid, std::string_view key, std::string_view value)
     } else if (key == "persistent_sched") {
         cmd = continuous_render_lab::ControlCommand::set_persistent_sched;
         encoded = (value == "on" || value == "1") ? 1 : 0;
+    } else if (key == "scene_density") {
+        cmd = continuous_render_lab::ControlCommand::set_scene_density;
+        encoded = (value == "heavy" || value == "1") ? 1 : 0;
+    } else if (key == "half_res_baseline") {
+        cmd = continuous_render_lab::ControlCommand::set_half_res_baseline;
+        encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "async_present") {
         cmd = continuous_render_lab::ControlCommand::set_async_present;
         encoded = (value == "on" || value == "1") ? 1 : 0;
@@ -538,6 +547,17 @@ int main(int argc, char** argv) {
         const int tag = argc >= 4 ? std::stoi(argv[3]) : 1;
         send_control(pid, continuous_render_lab::ControlCommand::capture_frame, tag);
         std::cout << "{\"ok\":true,\"action\":\"capture\",\"tag\":" << tag << "}\n";
+        return 0;
+    }
+    if (command == "step_capture") {
+        const int frames = std::clamp(argc >= 4 ? std::stoi(argv[3]) : 1, 1, 30000);
+        const int tag = std::clamp(argc >= 5 ? std::stoi(argv[4]) : 1, 1, 65535);
+        const std::int32_t packed = (frames << 16) | (tag & 0xFFFF);
+        if (!send_control(pid, continuous_render_lab::ControlCommand::step_capture, packed)) {
+            std::cout << "{\"ok\":false,\"error\":\"instance not found\"}\n";
+            return 1;
+        }
+        std::cout << "{\"ok\":true,\"action\":\"step_capture\",\"frames\":" << frames << ",\"tag\":" << tag << "}\n";
         return 0;
     }
     if (command == "cut") {

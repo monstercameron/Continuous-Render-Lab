@@ -8,9 +8,9 @@ from PIL import Image
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(ROOT, "build", "Release", "continuous_render_cli.exe")
 CAP_DIR = os.path.join(ROOT, "build", "Release", "captures")
-OUT_JSON = os.path.join(ROOT, "benchmarks", "temporal_perceptual_v110.json")
+OUT_JSON = os.path.join(ROOT, "benchmarks", "temporal_perceptual_v120.json")
 os.makedirs(os.path.dirname(OUT_JSON), exist_ok=True)
-_TAG = 7500
+_TAG = 8500
 
 
 def cli(*args):
@@ -44,20 +44,20 @@ def configure(pid, **kwargs):
         cli("set", pid, k, str(v))
 
 
-def capture_image(pid):
+def step_and_capture_image(pid, steps):
     global _TAG
     tag = _TAG
     _TAG += 1
     ppm = os.path.join(CAP_DIR, f"capture_{tag}.ppm")
     if os.path.exists(ppm):
         os.remove(ppm)
-    cli("capture", pid, tag)
-    deadline = time.time() + 15.0
+    cli("step_capture", pid, steps, tag)
+    deadline = time.time() + 20.0
     while time.time() < deadline:
         if os.path.exists(ppm) and os.path.getsize(ppm) >= 1280 * 720 * 3:
-            time.sleep(0.03)
+            time.sleep(0.02)
             return Image.open(ppm).convert("RGB")
-        time.sleep(0.03)
+        time.sleep(0.02)
     raise RuntimeError(f"Timed out waiting for capture_{tag}.ppm")
 
 
@@ -200,15 +200,15 @@ def capture_sequence(pid, scene, scenario, warmup_steps, n_frames, cfg):
         async_present="off", governor="off", load_pct=0, stress=0, fixed_dt_us=8333,
         target_fps=120, pacer="unlocked", leading_edge="on",
         per_tile_pub="on", pixel_budget="on", time_anchor="on", persistent_sched="on",
+        scene_density="standard", half_res_baseline="off",
         **cfg
     )
     cli("reset", pid)
-    if warmup_steps > 0:
-        cli("step", pid, warmup_steps)
     frames = []
-    for _ in range(n_frames):
-        cli("step", pid, 1)
-        frames.append(capture_image(pid))
+    first_step = warmup_steps + 1
+    frames.append(step_and_capture_image(pid, first_step))
+    for _ in range(1, n_frames):
+        frames.append(step_and_capture_image(pid, 1))
     return frames
 
 

@@ -149,9 +149,9 @@ SceneOutput range_ps_main(RangeVertexOut input) {
 }
 
 VisBufferOut range_vis_ps_main(RangeVertexOut input, uint prim_id : SV_PrimitiveID) {
-    uint inst_encoded = (draw_meta.x + 1u) & 0x7Fu;
+    uint inst_encoded = (draw_meta.x + 1u) & 0x1FFu;
     uint vm_bit = draw_meta.y & 1u;
-    uint tri_id = (draw_meta.z + prim_id) & 0xFFFFFFu;
+    uint tri_id = (draw_meta.z + prim_id) & 0x3FFFFFu;
 
     float view_z = max(dot(input.world_pos - camera_position_tan_y.xyz, camera_forward_rcp_height.xyz), 0.04);
     float2 current_uv = input.clip_pos.xy * float2(camera_up_rcp_width.w, camera_forward_rcp_height.w);
@@ -161,7 +161,7 @@ VisBufferOut range_vis_ps_main(RangeVertexOut input, uint prim_id : SV_Primitive
     }
 
     VisBufferOut o;
-    o.vis_word = (inst_encoded << 25u) | (vm_bit << 24u) | tri_id;
+    o.vis_word = (inst_encoded << 23u) | (vm_bit << 22u) | tri_id;
     o.depth = view_z;
     o.motion = motion_vector;
     return o;

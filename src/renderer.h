@@ -93,6 +93,8 @@ struct RenderFrameConfig {
     bool time_anchor_enabled = true;
     bool persistent_sched_enabled = true;
     bool async_present_enabled = false;
+    bool freeze_cache_update = false;
+    bool half_res_baseline_enabled = false;
     bool overlay_enabled = true;
     bool vsync_enabled = false;
     const HudOverlayState* hud = nullptr;
@@ -120,19 +122,20 @@ public:
     bool gpu_timing_available() const { return timestamp_frequency_ > 0; }
     std::uint32_t directory_sram_bytes(TileShape shape) const;
     std::uint32_t anchor_vram_bytes() const { return anchor_vram_bytes_; }
+    std::uint64_t cancelled_paint_jobs() const { return cancelled_paint_jobs_; }
     const RangeGeometryMeta& range_geometry_meta() const { return range_geometry_meta_; }
 
 private:
     static constexpr UINT swap_chain_buffer_count = 2;
     static constexpr UINT cache_slot_count = 3;
-    static constexpr UINT anchor_pose_count = 64;
+    static constexpr UINT anchor_pose_count = 128;
     static constexpr UINT anchor_pool_tiles_x = 128;
     static constexpr UINT anchor_pool_tiles_y = 64;
     static constexpr UINT anchor_pool_capacity = anchor_pool_tiles_x * anchor_pool_tiles_y;
     static constexpr UINT persistent_worker_groups = 192;
-    static constexpr UINT compute_descriptors_per_slot = 27;
-    static constexpr UINT range_compute_descriptors_per_slot = 34;
-    static constexpr UINT max_range_instances = 64;
+    static constexpr UINT compute_descriptors_per_slot = 29;
+    static constexpr UINT range_compute_descriptors_per_slot = 36;
+    static constexpr UINT max_range_instances = k_range_max_instances;
     static constexpr UINT present_descriptors_total = 11;
     static constexpr UINT max_tile_capacity = 262144;
     static constexpr UINT indirect_u32_count = 64;
@@ -253,14 +256,18 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> anchor_pool_depth_;
     Microsoft::WRL::ComPtr<ID3D12Resource> anchor_pool_meta_;
     Microsoft::WRL::ComPtr<ID3D12Resource> anchor_page_table_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> anchor_pool_slot_gen_;
     Microsoft::WRL::ComPtr<ID3D12Resource> anchor_pose_buffer_;
     std::uint8_t* mapped_anchor_poses_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D12Resource> tile_pub_dir_target_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> tile_pub_staging_target_;
     D3D12_RESOURCE_STATES anchor_color_state_ = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES anchor_depth_state_ = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES anchor_meta_state_ = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES anchor_page_state_ = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_STATES anchor_slot_gen_state_ = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES tile_pub_dir_state_ = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_STATES tile_pub_staging_state_ = D3D12_RESOURCE_STATE_COMMON;
     std::array<AnchorPoseEntry, anchor_pose_count> anchor_poses_{};
     std::uint32_t anchor_gen_counter_ = 0;
     std::uint32_t anchor_vram_bytes_ = 0;
@@ -270,6 +277,10 @@ private:
     bool paint_use_persistent_ = false;
     bool paint_per_tile_pub_ = false;
     bool tile_pub_dir_initialized_ = false;
+    bool pending_tile_pub_commit_ = false;
+    bool pending_tile_pub_restore_staging_ = false;
+    double inflight_paint_time_ = 0.0;
+    std::uint64_t cancelled_paint_jobs_ = 0;
     Microsoft::WRL::ComPtr<ID3D12Fence> fence_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> tile_root_signature_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> feeder_score_pipeline_;
