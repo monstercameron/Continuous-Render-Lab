@@ -1,0 +1,1003 @@
+cbuffer TileUarchConstants : register(b0) {
+    float4 camera_position_tan_y;
+    float4 camera_right_tan_x;
+    float4 camera_up_rcp_width;
+    float4 camera_forward_rcp_height;
+    float4 previous_camera_position_rcp_tan_y;
+    float4 previous_camera_right_rcp_tan_x;
+    float4 previous_camera_up_cut;
+    float4 previous_camera_forward_time;
+    float4 ball_center_stress;
+    float4 previous_ball_center_unused;
+    float4 motion_4d_params;
+    float4 motion_4d_extra;
+    uint4 tile_grid_params;
+    uint4 viewport_and_budget;
+    uint4 policy_flags;
+    float4 light0_pos_radius;
+    float4 prev_light0_pos_inval;
+    float4 light1_pos_radius;
+    float4 prev_light1_pos_pbr;
+    uint4 anchor_ctrl;
+    uint4 anchor_gen_table[4];
+    float4 anchor_pos_rcptany[16];
+    float4 anchor_right_rcptanx[16];
+    float4 anchor_up_unused[16];
+    float4 anchor_fwd_unused[16];
+};
+
+cbuffer TileExecSlice : register(b1) {
+    uint exec_tile_offset;
+    uint exec_use_slice;
+};
+
+struct RangeVertexGpu {
+    float3 position;
+    float3 normal;
+    float3 tangent;
+    float2 uv;
+    uint material_id;
+    float emissive_weight;
+};
+
+struct InstanceData {
+    float4x4 model;
+    float4x4 prev_model;
+    float4 tint_emissive;
+    uint4 entity_meta;
+};
+
+Texture2D<float4> prev_color_texture : register(t0);
+Texture2D<float> prev_depth_texture : register(t1);
+Texture2D<uint> prev_vis_texture : register(t2);
+
+#include "pbr_materials.hlsl"
+
+Texture2D<float4> pbr_hero_albedo : register(t8);
+Texture2D<float4> pbr_hero_normal : register(t9);
+Texture2D<float4> pbr_hero_orm : register(t10);
+
+StructuredBuffer<RangeVertexGpu> range_vertices : register(t11);
+StructuredBuffer<uint> range_indices : register(t12);
+StructuredBuffer<InstanceData> range_instances : register(t13);
+
+Texture2D<uint> cur_vis_raw_texture : register(t14);
+Texture2D<float> cur_depth_texture : register(t15);
+Texture2D<float2> cur_motion_texture : register(t16);
+Texture2D<uint2> prev_tile_dir_texture : register(t17);
+Texture2DArray<float4> anchor_color_array : register(t18);
+Texture2DArray<float> anchor_depth_array : register(t19);
+Texture2DArray<uint> anchor_meta_array : register(t20);
+
+RWTexture2D<float4> out_color_uav : register(u0);
+RWTexture2D<uint> out_vis_uav : register(u1);
+RWTexture2D<uint2> out_tile_dir_uav : register(u2);
+RWStructuredBuffer<uint> tile_job_queue_uav : register(u3);
+RWStructuredBuffer<uint> tile_candidate_meta_uav : register(u4);
+RWByteAddressBuffer tile_indirect_args_uav : register(u5);
+RWTexture2DArray<float4> anchor_color_uav : register(u6);
+RWTexture2DArray<float> anchor_depth_uav : register(u7);
+RWTexture2DArray<uint> anchor_meta_uav : register(u8);
+
+SamplerState linear_clamp_sampler : register(s0);
+SamplerState point_clamp_sampler : register(s1);
+
+#include "range_lighting.hlsl"
+
+groupshared uint g_dirty_pixel_count;
+groupshared uint g_disoccluded_count;
+groupshared uint g_moving_count;
+groupshared uint g_light_dirty_count;
+groupshared uint g_non_sky_count;
+groupshared uint g_max_age_in_tile;
+groupshared uint g_uncached_count;
+groupshared uint g_softened_count;
+groupshared uint g_max_blur_debt;
+groupshared uint g_max_light_urgency;
+groupshared uint g_subtile_dirty_mask;
+groupshared uint g_active_subtiles[16];
+groupshared uint g_active_subtile_count;
+
+uint range_pack_vis(uint id_tag, uint age, uint blur_debt, uint anchor_slot, bool has_anchor, bool muzzle_lit) {
+    uint blur_q = min(63u, (blur_debt + 3u) >> 2u);
+    return (id_tag & 127u)
+        | ((anchor_slot & 15u) << 7u)
+        | ((has_anchor ? 1u : 0u) << 11u)
+        | ((min(age, 255u) & 255u) << 12u)
+        | ((blur_q & 63u) << 20u)
+        | ((muzzle_lit ? 1u : 0u) << 26u);
+}
+
+uint range_get_anchor_gen(uint slot) {
+    uint4 pack = anchor_gen_table[slot >> 2u];
+    uint lane = slot & 3u;
+    if (lane == 0u) return pack.x;
+    if (lane == 1u) return pack.y;
+    if (lane == 2u) return pack.z;
+    return pack.w;
+}
+
+bool range_project_to_anchor_uv(float3 world_pos, uint slot, out float2 out_uv, out float out_view_z) {
+    float4 pos_ry = anchor_pos_rcptany[slot];
+    float4 right_rx = anchor_right_rcptanx[slot];
+    float3 up_v = anchor_up_unused[slot].xyz;
+    float3 fwd_v = anchor_fwd_unused[slot].xyz;
+    float3 relative = world_pos - pos_ry.xyz;
+    float view_z = dot(relative, fwd_v);
+    out_view_z = view_z;
+    if (view_z <= 0.04) {
+        out_uv = float2(-1.0, -1.0);
+        return false;
+    }
+    float inv_z = rcp(view_z);
+    float ndc_x = dot(relative, right_rx.xyz) * inv_z * right_rx.w;
+    float ndc_y = dot(relative, up_v) * inv_z * pos_ry.w;
+    out_uv = float2(ndc_x * 0.5 + 0.5, 0.5 - ndc_y * 0.5);
+    return out_uv.x >= 0.0 && out_uv.x <= 1.0 && out_uv.y >= 0.0 && out_uv.y <= 1.0;
+}
+
+float3 range_catmull_rom_prev(float2 uv, float2 viewport_size, float2 inv_size) {
+    float2 sample_pos = uv * viewport_size;
+    float2 tc1 = floor(sample_pos - 0.5) + 0.5;
+    float2 f = sample_pos - tc1;
+    float2 f2 = f * f;
+    float2 f3 = f2 * f;
+
+    float2 w0 = f2 - 0.5 * (f3 + f);
+    float2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
+    float2 w3 = 0.5 * (f3 - f2);
+    float2 w2 = 1.0 - w0 - w1 - w3;
+
+    float2 w12 = w1 + w2;
+    float2 offset12 = w2 / max(w12, float2(1e-4, 1e-4));
+
+    float2 uv_min = 0.5 * inv_size;
+    float2 uv_max = 1.0 - uv_min;
+    float2 tc0 = clamp((tc1 - 1.0) * inv_size, uv_min, uv_max);
+    float2 tc3 = clamp((tc1 + 2.0) * inv_size, uv_min, uv_max);
+    float2 tc12 = clamp((tc1 + offset12) * inv_size, uv_min, uv_max);
+
+    float3 s0 = prev_color_texture.SampleLevel(linear_clamp_sampler, float2(tc12.x, tc0.y), 0).rgb;
+    float3 s1 = prev_color_texture.SampleLevel(linear_clamp_sampler, float2(tc0.x, tc12.y), 0).rgb;
+    float3 s2 = prev_color_texture.SampleLevel(linear_clamp_sampler, float2(tc12.x, tc12.y), 0).rgb;
+    float3 s3 = prev_color_texture.SampleLevel(linear_clamp_sampler, float2(tc3.x, tc12.y), 0).rgb;
+    float3 s4 = prev_color_texture.SampleLevel(linear_clamp_sampler, float2(tc12.x, tc3.y), 0).rgb;
+
+    float wt0 = w12.x * w0.y;
+    float wt1 = w0.x * w12.y;
+    float wt2 = w12.x * w12.y;
+    float wt3 = w3.x * w12.y;
+    float wt4 = w12.x * w3.y;
+    float3 bicubic = (s0 * wt0 + s1 * wt1 + s2 * wt2 + s3 * wt3 + s4 * wt4) / max(wt0 + wt1 + wt2 + wt3 + wt4, 1e-4);
+    float3 box_min = min(min(s0, s1), min(s2, min(s3, s4)));
+    float3 box_max = max(max(s0, s1), max(s2, max(s3, s4)));
+    return clamp(bicubic, box_min, box_max);
+}
+
+float3 range_catmull_rom_anchor(float2 uv, float slice_f, float2 viewport_size, float2 inv_size) {
+    float2 sample_pos = uv * viewport_size;
+    float2 tc1 = floor(sample_pos - 0.5) + 0.5;
+    float2 f = sample_pos - tc1;
+    float2 f2 = f * f;
+    float2 f3 = f2 * f;
+
+    float2 w0 = f2 - 0.5 * (f3 + f);
+    float2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
+    float2 w3 = 0.5 * (f3 - f2);
+    float2 w2 = 1.0 - w0 - w1 - w3;
+
+    float2 w12 = w1 + w2;
+    float2 offset12 = w2 / max(w12, float2(1e-4, 1e-4));
+
+    float2 uv_min = 0.5 * inv_size;
+    float2 uv_max = 1.0 - uv_min;
+    float2 tc0 = clamp((tc1 - 1.0) * inv_size, uv_min, uv_max);
+    float2 tc3 = clamp((tc1 + 2.0) * inv_size, uv_min, uv_max);
+    float2 tc12 = clamp((tc1 + offset12) * inv_size, uv_min, uv_max);
+
+    float3 s0 = anchor_color_array.SampleLevel(linear_clamp_sampler, float3(tc12.x, tc0.y, slice_f), 0).rgb;
+    float3 s1 = anchor_color_array.SampleLevel(linear_clamp_sampler, float3(tc0.x, tc12.y, slice_f), 0).rgb;
+    float3 s2 = anchor_color_array.SampleLevel(linear_clamp_sampler, float3(tc12.x, tc12.y, slice_f), 0).rgb;
+    float3 s3 = anchor_color_array.SampleLevel(linear_clamp_sampler, float3(tc3.x, tc12.y, slice_f), 0).rgb;
+    float3 s4 = anchor_color_array.SampleLevel(linear_clamp_sampler, float3(tc12.x, tc3.y, slice_f), 0).rgb;
+
+    float wt0 = w12.x * w0.y;
+    float wt1 = w0.x * w12.y;
+    float wt2 = w12.x * w12.y;
+    float wt3 = w3.x * w12.y;
+    float wt4 = w12.x * w3.y;
+    float3 bicubic = (s0 * wt0 + s1 * wt1 + s2 * wt2 + s3 * wt3 + s4 * wt4) / max(wt0 + wt1 + wt2 + wt3 + wt4, 1e-4);
+    float3 box_min = min(min(s0, s1), min(s2, min(s3, s4)));
+    float3 box_max = max(max(s0, s1), max(s2, max(s3, s4)));
+    return clamp(bicubic, box_min, box_max);
+}
+
+float3 intersect_ray_triangle_bary(float3 ray_origin, float3 ray_dir, float3 wp0, float3 e1, float3 e2, float3 s) {
+    float3 pvec = cross(ray_dir, e2);
+    float det = dot(e1, pvec);
+    float safe_det = (abs(det) > 1e-12) ? det : ((det >= 0.0) ? 1e-12 : -1e-12);
+    float inv_det = rcp(safe_det);
+    float u = dot(s, pvec) * inv_det;
+    float3 qvec = cross(s, e1);
+    float v = dot(ray_dir, qvec) * inv_det;
+    return float3(1.0 - u - v, u, v);
+}
+
+uint range_compact_1_by_1(uint x) {
+    x &= 0x55555555u;
+    x = (x ^ (x >> 1u)) & 0x33333333u;
+    x = (x ^ (x >> 2u)) & 0x0f0f0f0fu;
+    x = (x ^ (x >> 4u)) & 0x00ff00ffu;
+    x = (x ^ (x >> 8u)) & 0x0000ffffu;
+    return x;
+}
+
+uint2 range_decode_morton_2d(uint code) {
+    return uint2(range_compact_1_by_1(code), range_compact_1_by_1(code >> 1u));
+}
+
+float range_synthetic_stress(float3 world_pos, float3 normal, float2 uv, uint load_iters, uint load_kind) {
+    if (load_iters == 0u) return 0.0;
+    float acc = 0.0;
+    if (load_kind == 1u) {
+        uint passes = max(1u, load_iters / 24u);
+        [loop]
+        for (uint r = 0u; r < passes; ++r) {
+            float a = (float)r * 2.3999632 + world_pos.x * 0.7 + world_pos.z * 0.3;
+            float2 tap_uv = frac(uv + float2(cos(a), sin(a)) * (0.04 + 0.015 * (float)(r & 7u)));
+            float3 c = prev_color_texture.SampleLevel(linear_clamp_sampler, tap_uv, 0).rgb;
+            float d = prev_depth_texture.SampleLevel(linear_clamp_sampler, tap_uv, 0);
+            acc += (dot(c, float3(0.3, 0.5, 0.2)) + d * 0.01) * 1e-5;
+        }
+        return acc;
+    }
+    float3 sp = world_pos + normal * 0.1;
+    [loop]
+    for (uint i = 0u; i < load_iters; ++i) {
+        sp = sin(sp * 1.73205 + float3(0.31, 0.57, 0.83));
+        acc += dot(sp, float3(0.17, 0.23, 0.19));
+    }
+    return acc * 1e-6;
+}
+
+[numthreads(8, 8, 1)]
+void range_feeder_score_main(
+    uint3 group_id : SV_GroupID,
+    uint3 group_thread_id : SV_GroupThreadID) {
+    uint tile_w = tile_grid_params.x;
+    uint tile_h = tile_grid_params.y;
+    uint tiles_x = tile_grid_params.z;
+    uint tiles_y = tile_grid_params.w;
+    if (group_id.x >= tiles_x || group_id.y >= tiles_y) {
+        return;
+    }
+
+    uint local_linear = group_thread_id.y * 8u + group_thread_id.x;
+    if (local_linear == 0u) {
+        g_dirty_pixel_count = 0u;
+        g_disoccluded_count = 0u;
+        g_moving_count = 0u;
+        g_light_dirty_count = 0u;
+        g_non_sky_count = 0u;
+        g_max_age_in_tile = 0u;
+        g_uncached_count = 0u;
+        g_softened_count = 0u;
+        g_max_blur_debt = 0u;
+        g_max_light_urgency = 0u;
+        g_subtile_dirty_mask = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    uint viewport_width = viewport_and_budget.x;
+    uint viewport_height = viewport_and_budget.y;
+    float2 viewport_size = float2((float)viewport_width, (float)viewport_height);
+    float2 inv_viewport = float2(camera_up_rcp_width.w, camera_forward_rcp_height.w);
+    bool has_prev_cache = (policy_flags.x != 0u) && (previous_camera_up_cut.w < 0.5);
+    bool coarse_blur_enabled = (policy_flags.y != 0u);
+    bool leading_edge_enabled = (policy_flags.z != 0u);
+    bool light_inval_enabled = prev_light1_pos_pbr.z > 0.5;
+    bool anchor_reproj_enabled = (anchor_ctrl.x != 0u);
+    uint cur_anchor_gen = anchor_ctrl.y;
+
+    float2 lead_dir = motion_4d_params.xy;
+    float motion_speed = motion_4d_params.z;
+    float decel_boost = motion_4d_params.w;
+    float foe_weight = motion_4d_extra.x;
+    bool full_camera_moving = motion_speed > 0.03;
+
+    uint tile_origin_x = group_id.x * tile_w;
+    uint tile_origin_y = group_id.y * tile_h;
+    float2 tile_uv_center = (float2(tile_origin_x + tile_w * 0.5, tile_origin_y + tile_h * 0.5)) * inv_viewport;
+    float2 tile_ndc = float2(tile_uv_center.x * 2.0 - 1.0, 1.0 - tile_uv_center.y * 2.0);
+
+    float rot_lead_alignment = dot(tile_ndc, lead_dir);
+    float foe_alignment = 1.0 - saturate(length(tile_ndc) * 0.68);
+    float leading_alignment = lerp(rot_lead_alignment, foe_alignment * 2.0 - 1.0, foe_weight);
+    float expected_lifetime = full_camera_moving
+        ? saturate(0.5 + 0.58 * leading_alignment)
+        : 1.0;
+
+    float starve_threshold = lerp(0.24, 0.14, foe_weight);
+    bool tile_is_trailing_starved = leading_edge_enabled && full_camera_moving && (expected_lifetime < starve_threshold);
+    bool apply_velocity_blur = coarse_blur_enabled && full_camera_moving && (motion_speed > 0.22) && (leading_alignment < 0.25);
+
+    bool muzzle_active = (light0_pos_radius.w > 0.02) || (prev_light0_pos_inval.w > 0.02);
+    float3 cam_pos = camera_position_tan_y.xyz;
+    float3 cam_r = camera_right_tan_x.xyz * camera_right_tan_x.w;
+    float3 cam_u = camera_up_rcp_width.xyz * camera_position_tan_y.w;
+    float3 cam_f = camera_forward_rcp_height.xyz;
+
+    uint local_dirty = 0u;
+    uint local_disoccl = 0u;
+    uint local_moving = 0u;
+    uint local_light_dirty = 0u;
+    uint local_non_sky = 0u;
+    uint local_uncached = 0u;
+    uint local_softened = 0u;
+    uint local_max_age = 0u;
+    uint local_max_blur = 0u;
+    uint local_max_light_urg = 0u;
+    uint local_subtile_mask = 0u;
+
+    uint tile_pixels = tile_w * tile_h;
+    for (uint pix_i = local_linear; pix_i < tile_pixels; pix_i += 64u) {
+        uint lx = pix_i % tile_w;
+        uint ly = pix_i / tile_w;
+        uint px = tile_origin_x + lx;
+        uint py = tile_origin_y + ly;
+        if (px >= viewport_width || py >= viewport_height) {
+            continue;
+        }
+
+        uint vis_raw = cur_vis_raw_texture.Load(int3(px, py, 0));
+        if (vis_raw == 0u) {
+            out_color_uav[uint2(px, py)] = float4(0.035, 0.050, 0.068, 1.0);
+            out_vis_uav[uint2(px, py)] = 0u;
+            continue;
+        }
+
+        local_non_sky += 1u;
+        uint inst_idx = (vis_raw >> 25u) - 1u;
+        bool is_viewmodel = ((vis_raw >> 24u) & 1u) != 0u;
+        uint id_tag = ((inst_idx + 1u) & 63u) | (is_viewmodel ? 64u : 0u);
+        float cur_z = cur_depth_texture.Load(int3(px, py, 0));
+        float2 mv = cur_motion_texture.Load(int3(px, py, 0));
+        float2 current_uv = (float2((float)px, (float)py) + 0.5) * inv_viewport;
+        float2 ndc = float2(current_uv.x * 2.0 - 1.0, 1.0 - current_uv.y * 2.0);
+        float3 world_position = cam_pos + (cam_r * ndc.x + cam_u * ndc.y + cam_f) * cur_z;
+
+        float2 previous_uv = current_uv + mv;
+        float2 mv_px = abs(mv * viewport_size);
+        bool is_dynamic_inst = (inst_idx > 0u);
+        bool pixel_moving = is_dynamic_inst && (is_viewmodel || (mv_px.x > 0.15) || (mv_px.y > 0.15));
+        bool pixel_light_dirty = false;
+        float3 dm = world_position - light0_pos_radius.xyz;
+        float md2 = dot(dm, dm);
+        float muzzle_irrad = light0_pos_radius.w / (1.0 + 0.35 * md2);
+        if (light_inval_enabled && muzzle_active) {
+            float3 prev_dm = world_position - prev_light0_pos_inval.xyz;
+            float prev_muzzle_irrad = prev_light0_pos_inval.w / (1.0 + 0.35 * dot(prev_dm, prev_dm));
+            float delta_irrad = abs(muzzle_irrad - prev_muzzle_irrad);
+            if ((is_viewmodel && (light0_pos_radius.w > 0.02 || prev_light0_pos_inval.w > 0.02)) || (delta_irrad > 0.045 && md2 < 24.0)) {
+                pixel_light_dirty = true;
+                float urg = saturate(delta_irrad * 2.4);
+                local_max_light_urg = max(local_max_light_urg, (uint)(110.0 + urg * 145.0));
+            }
+        }
+
+        float3 cached_color = float3(0.035, 0.050, 0.068);
+        uint pixel_age = 0u;
+        uint pixel_blur_debt = 0u;
+        uint pixel_anchor_slot = 0u;
+        bool pixel_has_anchor = false;
+        bool pixel_muzzle_lit = false;
+        bool cache_hit = false;
+        bool pixel_disoccluded = false;
+
+        bool prev_in_bounds = previous_uv.x >= 0.0 && previous_uv.x <= 1.0 && previous_uv.y >= 0.0 && previous_uv.y <= 1.0;
+        if (has_prev_cache && prev_in_bounds) {
+            int2 prev_coord = clamp(
+                int2(previous_uv * viewport_size),
+                int2(0, 0),
+                int2((int)viewport_width - 1, (int)viewport_height - 1));
+            float prev_z = prev_depth_texture.Load(int3(prev_coord, 0));
+            uint prev_vis = prev_vis_texture.Load(int3(prev_coord, 0));
+            uint prev_id_tag = prev_vis & 127u;
+            uint prev_anchor_slot = (prev_vis >> 7u) & 15u;
+            bool prev_has_anchor = ((prev_vis >> 11u) & 1u) != 0u;
+            uint prev_age = (prev_vis >> 12u) & 255u;
+            uint prev_blur = ((prev_vis >> 20u) & 63u) << 2u;
+            bool prev_authoritative = (prev_id_tag != 0u) && (prev_age < 255u);
+
+            float expected_prev_z = cur_z;
+            if (!is_dynamic_inst) {
+                expected_prev_z = max(dot(world_position - previous_camera_position_rcp_tan_y.xyz, previous_camera_forward_time.xyz), 0.04);
+            }
+            float rel_z_err = abs(prev_z - expected_prev_z) / max(expected_prev_z, 0.25);
+            float z_thresh = is_viewmodel ? 0.08 : (is_dynamic_inst ? 0.09 : 0.045);
+            bool depth_match = rel_z_err < z_thresh;
+            bool id_match = (prev_id_tag == id_tag);
+
+            if (depth_match && id_match && prev_authoritative) {
+                bool resampled = (mv_px.x > 0.08) || (mv_px.y > 0.08);
+                bool used_anchor_1hop = false;
+                bool prev_muzzle_lit = ((prev_vis >> 26u) & 1u) != 0u;
+                if (prev_muzzle_lit && muzzle_irrad < 0.03) {
+                    pixel_light_dirty = true;
+                    local_max_light_urg = 255u;
+                }
+                pixel_muzzle_lit = prev_muzzle_lit;
+                pixel_anchor_slot = is_dynamic_inst ? 0u : prev_anchor_slot;
+                pixel_has_anchor = is_dynamic_inst ? false : prev_has_anchor;
+
+                if (anchor_reproj_enabled && !is_dynamic_inst && prev_has_anchor && resampled) {
+                    uint a_gen = range_get_anchor_gen(prev_anchor_slot);
+                    if (a_gen > 0u && a_gen < cur_anchor_gen && (cur_anchor_gen - a_gen) < 16u) {
+                        float2 anchor_uv;
+                        float expected_az;
+                        if (range_project_to_anchor_uv(world_position, prev_anchor_slot, anchor_uv, expected_az)) {
+                            int2 a_coord = clamp(
+                                int2(anchor_uv * viewport_size),
+                                int2(0, 0),
+                                int2((int)viewport_width - 1, (int)viewport_height - 1));
+                            int aslice = (int)prev_anchor_slot;
+                            uint a_meta = anchor_meta_array.Load(int4(a_coord, aslice, 0));
+                            uint expected_meta = (id_tag & 127u) | ((a_gen & 0x01FFFFFFu) << 7u);
+                            if (a_meta == expected_meta) {
+                                float a_z = anchor_depth_array.Load(int4(a_coord, aslice, 0));
+                                float rel_az = abs(a_z - expected_az) / max(expected_az, 0.25);
+                                float mag_ratio = expected_az / max(cur_z, 0.1);
+                                if (rel_az < 0.045 && mag_ratio < 1.05 && mag_ratio > 0.92) {
+                                    int max_x = (int)viewport_width - 1;
+                                    int max_y = (int)viewport_height - 1;
+                                    int ax_m1 = max(a_coord.x - 1, 0);
+                                    int ax_p1 = min(a_coord.x + 1, max_x);
+                                    int ay_m1 = max(a_coord.y - 1, 0);
+                                    int ay_p1 = min(a_coord.y + 1, max_y);
+                                    bool a_edge = (anchor_meta_array.Load(int4(ax_m1, a_coord.y, aslice, 0)) != expected_meta)
+                                        || (anchor_meta_array.Load(int4(ax_p1, a_coord.y, aslice, 0)) != expected_meta)
+                                        || (anchor_meta_array.Load(int4(a_coord.x, ay_m1, aslice, 0)) != expected_meta)
+                                        || (anchor_meta_array.Load(int4(a_coord.x, ay_p1, aslice, 0)) != expected_meta);
+                                    float az_tol = max(a_z * 0.06, 0.12);
+                                    bool a_z_edge = (abs(anchor_depth_array.Load(int4(ax_m1, a_coord.y, aslice, 0)) - a_z) > az_tol)
+                                        || (abs(anchor_depth_array.Load(int4(ax_p1, a_coord.y, aslice, 0)) - a_z) > az_tol)
+                                        || (abs(anchor_depth_array.Load(int4(a_coord.x, ay_m1, aslice, 0)) - a_z) > az_tol)
+                                        || (abs(anchor_depth_array.Load(int4(a_coord.x, ay_p1, aslice, 0)) - a_z) > az_tol);
+                                    if (a_edge || a_z_edge) {
+                                        cached_color = anchor_color_array.Load(int4(a_coord, aslice, 0)).rgb;
+                                    } else {
+                                        cached_color = range_catmull_rom_anchor(anchor_uv, (float)prev_anchor_slot, viewport_size, inv_viewport);
+                                    }
+                                    used_anchor_1hop = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!used_anchor_1hop) {
+                    if (resampled) {
+                        int max_x = (int)viewport_width - 1;
+                        int max_y = (int)viewport_height - 1;
+                        int x_m1 = max(prev_coord.x - 1, 0);
+                        int x_p1 = min(prev_coord.x + 1, max_x);
+                        int y_m1 = max(prev_coord.y - 1, 0);
+                        int y_p1 = min(prev_coord.y + 1, max_y);
+                        bool id_edge = ((prev_vis_texture.Load(int3(x_m1, prev_coord.y, 0)) & 127u) != id_tag)
+                            || ((prev_vis_texture.Load(int3(x_p1, prev_coord.y, 0)) & 127u) != id_tag)
+                            || ((prev_vis_texture.Load(int3(prev_coord.x, y_m1, 0)) & 127u) != id_tag)
+                            || ((prev_vis_texture.Load(int3(prev_coord.x, y_p1, 0)) & 127u) != id_tag);
+                        float z_tol = max(prev_z * 0.06, 0.12);
+                        bool z_edge = (abs(prev_depth_texture.Load(int3(x_m1, prev_coord.y, 0)) - prev_z) > z_tol)
+                            || (abs(prev_depth_texture.Load(int3(x_p1, prev_coord.y, 0)) - prev_z) > z_tol)
+                            || (abs(prev_depth_texture.Load(int3(prev_coord.x, y_m1, 0)) - prev_z) > z_tol)
+                            || (abs(prev_depth_texture.Load(int3(prev_coord.x, y_p1, 0)) - prev_z) > z_tol);
+                        if (id_edge || z_edge) {
+                            cached_color = prev_color_texture.Load(int3(prev_coord, 0)).rgb;
+                        } else {
+                            cached_color = range_catmull_rom_prev(previous_uv, viewport_size, inv_viewport);
+                        }
+                    } else {
+                        cached_color = prev_color_texture.Load(int3(prev_coord, 0)).rgb;
+                    }
+                }
+
+                pixel_age = min(prev_age + 1u, 254u);
+                uint added_debt = (resampled && !used_anchor_1hop && !pixel_moving) ? max(16u, min(96u, (uint)(length(mv_px) * 12.0))) : 0u;
+                if (apply_velocity_blur && !is_viewmodel) {
+                    added_debt = max(added_debt, 64u);
+                }
+                pixel_blur_debt = (used_anchor_1hop || pixel_moving)
+                    ? max(prev_blur, (apply_velocity_blur && !is_viewmodel) ? 64u : 0u)
+                    : min(prev_blur + added_debt, 255u);
+                if (pixel_blur_debt > 0u) {
+                    local_softened += 1u;
+                    local_max_blur = max(local_max_blur, pixel_blur_debt);
+                }
+                if (pixel_moving || pixel_light_dirty || (!full_camera_moving && pixel_blur_debt > 0u)) {
+                    cache_hit = false;
+                } else {
+                    cache_hit = true;
+                }
+            } else {
+                pixel_age = 255u;
+                pixel_blur_debt = 255u;
+                local_uncached += 1u;
+                local_softened += 1u;
+                local_max_blur = 255u;
+                if (!pixel_moving) {
+                    pixel_disoccluded = true;
+                }
+            }
+        } else {
+            pixel_age = 255u;
+            pixel_blur_debt = 255u;
+            local_uncached += 1u;
+            local_softened += 1u;
+            local_max_blur = 255u;
+            if (!pixel_moving) {
+                pixel_disoccluded = true;
+            }
+        }
+
+        if (!cache_hit) {
+            local_dirty += 1u;
+            uint sub_idx = ((ly >> 2u) << 2u) | (lx >> 2u);
+            if (sub_idx < 16u) {
+                local_subtile_mask |= (1u << sub_idx);
+            }
+        }
+        if (pixel_disoccluded) local_disoccl += 1u;
+        if (pixel_moving) local_moving += 1u;
+        if (pixel_light_dirty) local_light_dirty += 1u;
+        local_max_age = max(local_max_age, min(pixel_age, 254u));
+
+        if (pixel_age == 255u) {
+            uint tri_id = vis_raw & 0xFFFFFFu;
+            uint i0 = range_indices[tri_id * 3u];
+            RangeVertexGpu v0 = range_vertices[i0];
+            InstanceData inst = range_instances[inst_idx];
+            float3 wn = normalize(mul(inst.model, float4(v0.normal, 0.0)).xyz);
+            float3 base_alb = float3(0.32, 0.36, 0.40);
+            if (v0.material_id == 12u) {
+                base_alb = pbr_hero_albedo.SampleLevel(linear_clamp_sampler, v0.uv, 2.0).rgb;
+            } else {
+                float slice = clamp((float)v0.material_id, 0.0, 11.0);
+                base_alb = pbr_albedo_array.SampleLevel(linear_clamp_sampler, float3(v0.uv, slice), 2.0).rgb;
+            }
+            base_alb *= inst.tint_emissive.rgb;
+            float hemi = 0.24 + 0.56 * saturate(wn.y * 0.5 + 0.5);
+            float3 fb = base_alb * hemi;
+            if (v0.emissive_weight > 0.5 || inst.tint_emissive.w > 0.1) {
+                fb += inst.tint_emissive.rgb * max(v0.emissive_weight, inst.tint_emissive.w);
+            }
+            cached_color = pbr_aces_filmic(fb * 1.10);
+        }
+
+        out_vis_uav[uint2(px, py)] = range_pack_vis(id_tag, pixel_age, pixel_blur_debt, pixel_anchor_slot, pixel_has_anchor, pixel_muzzle_lit);
+        out_color_uav[uint2(px, py)] = float4(cached_color, 1.0);
+    }
+
+    uint wave_dirty = WaveActiveSum(local_dirty);
+    uint wave_disoccl = WaveActiveSum(local_disoccl);
+    uint wave_moving = WaveActiveSum(local_moving);
+    uint wave_light_dirty = WaveActiveSum(local_light_dirty);
+    uint wave_non_sky = WaveActiveSum(local_non_sky);
+    uint wave_uncached = WaveActiveSum(local_uncached);
+    uint wave_softened = WaveActiveSum(local_softened);
+    uint wave_max_age = WaveActiveMax(local_max_age);
+    uint wave_max_blur = WaveActiveMax(local_max_blur);
+    uint wave_max_light_urg = WaveActiveMax(local_max_light_urg);
+    uint wave_subtile_mask = WaveActiveBitOr(local_subtile_mask);
+    if (WaveIsFirstLane()) {
+        uint unused_prev;
+        if (wave_dirty > 0u) InterlockedAdd(g_dirty_pixel_count, wave_dirty, unused_prev);
+        if (wave_disoccl > 0u) InterlockedAdd(g_disoccluded_count, wave_disoccl, unused_prev);
+        if (wave_moving > 0u) InterlockedAdd(g_moving_count, wave_moving, unused_prev);
+        if (wave_light_dirty > 0u) InterlockedAdd(g_light_dirty_count, wave_light_dirty, unused_prev);
+        if (wave_non_sky > 0u) InterlockedAdd(g_non_sky_count, wave_non_sky, unused_prev);
+        if (wave_uncached > 0u) InterlockedAdd(g_uncached_count, wave_uncached, unused_prev);
+        if (wave_softened > 0u) InterlockedAdd(g_softened_count, wave_softened, unused_prev);
+        if (wave_max_age > 0u) InterlockedMax(g_max_age_in_tile, wave_max_age, unused_prev);
+        if (wave_max_blur > 0u) InterlockedMax(g_max_blur_debt, wave_max_blur, unused_prev);
+        if (wave_max_light_urg > 0u) InterlockedMax(g_max_light_urgency, wave_max_light_urg, unused_prev);
+        if (wave_subtile_mask > 0u) InterlockedOr(g_subtile_dirty_mask, wave_subtile_mask, unused_prev);
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (local_linear == 0u) {
+        float tile_area = max((float)(tile_w * tile_h), 1.0);
+        float disoccl_frac = (float)g_disoccluded_count / tile_area;
+        float moving_frac = (float)g_moving_count / tile_area;
+        float light_frac = (float)g_light_dirty_count / tile_area;
+        float dirty_frac = (float)g_dirty_pixel_count / tile_area;
+        float blur_debt_norm = (float)g_max_blur_debt * (1.0 / 255.0);
+
+        float dim_error = saturate(disoccl_frac * 2.2 + moving_frac * 2.0 + light_frac * 1.4 + dirty_frac * 1.0 + blur_debt_norm * 0.75);
+        float2 shifted_gaze = lead_dir * (0.62 * motion_speed * (1.0 - foe_weight));
+        float gaze_dist_sq = dot(tile_ndc - shifted_gaze, tile_ndc - shifted_gaze);
+        float leading_strip_boost = full_camera_moving ? saturate(leading_alignment * 1.35) : 0.0;
+        float dim_gaze = full_camera_moving
+            ? saturate(exp(-1.55 * gaze_dist_sq) * 0.70 + leading_strip_boost * 0.65)
+            : saturate(exp(-0.85 * dot(tile_ndc, tile_ndc)) * 0.70 + 0.30);
+        float dim_lifetime = expected_lifetime;
+        float age_norm = saturate((float)g_max_age_in_tile / 48.0);
+        float dim_temporal = full_camera_moving
+            ? saturate(0.30 + decel_boost * 0.55 + (g_uncached_count > 0u ? 0.45 : age_norm * 0.35))
+            : saturate((g_dirty_pixel_count > 0u || g_softened_count > 0u) ? (0.45 + 0.55 * blur_debt_norm) : age_norm * 0.25);
+
+        float combined_priority = 0.0;
+        if (full_camera_moving) {
+            if (leading_edge_enabled) {
+                float base_e = max(dim_error, (leading_alignment > 0.32 ? 0.38 : 0.08));
+                combined_priority = saturate(base_e * (0.20 + 1.45 * dim_gaze) * pow(dim_lifetime, 1.65) * (0.45 + 0.75 * dim_temporal));
+            } else {
+                combined_priority = saturate(max(dim_error, 0.25) * (0.5 + 0.5 * dim_temporal));
+            }
+        } else {
+            combined_priority = (g_dirty_pixel_count > 0u || g_softened_count > 0u)
+                ? saturate((0.30 + 0.70 * dim_error) * (0.45 + 0.55 * dim_gaze))
+                : 0.0;
+        }
+
+        uint prev_ver = (has_prev_cache ? (prev_tile_dir_texture.Load(int3(group_id.xy, 0)).y >> 24u) : 0u) & 255u;
+        uint tile_id = group_id.y * tiles_x + group_id.x;
+        uint unused_val;
+        tile_indirect_args_uav.InterlockedAdd(12, 1u, unused_val);
+        if (g_dirty_pixel_count > 0u) {
+            tile_indirect_args_uav.InterlockedAdd(36, g_dirty_pixel_count, unused_val);
+        }
+        if (g_light_dirty_count > 0u) {
+            tile_indirect_args_uav.InterlockedAdd(56, 1u, unused_val);
+        }
+
+        uint e8 = min(255u, (uint)(dim_error * 255.0 + 0.5));
+        uint g8 = min(255u, (uint)(dim_gaze * 255.0 + 0.5));
+        uint l8 = min(255u, (uint)(dim_lifetime * 255.0 + 0.5));
+        uint t8 = min(255u, (uint)(dim_temporal * 255.0 + 0.5));
+        uint p8 = min(255u, (uint)(combined_priority * 255.0 + 0.5));
+        uint age8 = min(255u, g_max_age_in_tile);
+
+        bool wants_full_shade = false;
+        if (!has_prev_cache) {
+            wants_full_shade = true;
+        } else if (!full_camera_moving) {
+            wants_full_shade = (g_dirty_pixel_count > 0u) || (g_softened_count > 0u);
+        } else {
+            bool on_leading_zone = !leading_edge_enabled || (leading_alignment > 0.18) || (dim_gaze > 0.68 && dim_lifetime > 0.45);
+            bool disoccl_repair = (g_disoccluded_count > 0u || g_moving_count > 0u) && (expected_lifetime > 0.12);
+            wants_full_shade = (!tile_is_trailing_starved && ((g_dirty_pixel_count > 0u && on_leading_zone) || (leading_edge_enabled && leading_alignment > 0.42 && (g_uncached_count > 0u || decel_boost > 0.08 || g_max_blur_debt > 32u))))
+                || disoccl_repair;
+        }
+
+        uint tile_state = 0u;
+        uint bucket = 7u;
+        if (wants_full_shade) {
+            bool has_uncached = (g_uncached_count > 0u);
+            bool has_moving = (g_moving_count > 0u);
+            if (!full_camera_moving) {
+                if (has_uncached && (has_moving || dim_gaze > 0.55)) {
+                    bucket = 0u;
+                } else if (g_max_light_urgency >= 180u) {
+                    bucket = 0u;
+                } else if (has_uncached || g_max_light_urgency >= 110u) {
+                    bucket = 1u;
+                } else if (g_max_blur_debt >= 64u || g_max_age_in_tile >= 6u) {
+                    bucket = 2u;
+                } else if (g_max_blur_debt > 0u || g_max_age_in_tile >= 3u) {
+                    bucket = 3u;
+                } else if (g_max_age_in_tile >= 2u || g_max_light_urgency >= 60u) {
+                    bucket = 4u;
+                } else if (g_max_age_in_tile >= 1u) {
+                    bucket = 5u;
+                } else {
+                    bucket = 7u;
+                }
+            } else {
+                if (has_uncached && (leading_alignment > 0.30 || has_moving)) {
+                    bucket = 0u;
+                } else if (has_uncached && (leading_alignment > -0.10 || dim_gaze > 0.50)) {
+                    bucket = 1u;
+                } else if (has_uncached) {
+                    bucket = 2u;
+                } else if (leading_alignment > 0.35 && (decel_boost > 0.08 || g_max_age_in_tile >= 2u)) {
+                    bucket = 3u;
+                } else if (g_max_age_in_tile >= 5u) {
+                    bucket = 4u;
+                } else {
+                    bucket = min(7u, max(5u, 7u - (p8 >> 6u)));
+                }
+            }
+            bool is_leading = full_camera_moving ? (leading_alignment > 0.25) : (has_uncached || g_dirty_pixel_count > 0u);
+            uint sub_mask = (g_subtile_dirty_mask != 0u) ? (g_subtile_dirty_mask & 0xFFFFu) : 0xFFFFu;
+            tile_candidate_meta_uav[tile_id] = 0x80000000u | (bucket << 24u) | ((is_leading ? 1u : 0u) << 23u) | sub_mask;
+            tile_indirect_args_uav.InterlockedAdd(64u + bucket * 4u, 1u, unused_val);
+            tile_state = 1u;
+        } else if (tile_is_trailing_starved) {
+            tile_candidate_meta_uav[tile_id] = 0u;
+            tile_state = 3u;
+            tile_indirect_args_uav.InterlockedAdd(28, 1u, unused_val);
+        } else if (apply_velocity_blur || (g_uncached_count > 0u && coarse_blur_enabled)) {
+            tile_candidate_meta_uav[tile_id] = 0u;
+            tile_state = 2u;
+            tile_indirect_args_uav.InterlockedAdd(24, 1u, unused_val);
+        } else {
+            tile_candidate_meta_uav[tile_id] = 0u;
+            tile_state = 0u;
+            tile_indirect_args_uav.InterlockedAdd(16, 1u, unused_val);
+            tile_indirect_args_uav.InterlockedAdd(48, min(g_max_age_in_tile, 254u), unused_val);
+        }
+
+        uint packed_r = (tile_state & 7u) | ((bucket & 7u) << 3u) | (p8 << 6u) | (e8 << 14u) | (g8 << 22u);
+        uint packed_g = l8 | (t8 << 8u) | (age8 << 16u) | (prev_ver << 24u);
+        out_tile_dir_uav[group_id.xy] = uint2(packed_r, packed_g);
+    }
+}
+
+[numthreads(256, 1, 1)]
+void range_queue_admit_main(uint3 dispatch_thread_id : SV_DispatchThreadID) {
+    uint tiles_x = tile_grid_params.z;
+    uint tiles_y = tile_grid_params.w;
+    uint total_tiles = tiles_x * tiles_y;
+    uint tile_budget = viewport_and_budget.z;
+    uint morton_limit = viewport_and_budget.w;
+
+    uint total_candidates = 0u;
+    [unroll]
+    for (uint b = 0u; b < 8u; ++b) {
+        total_candidates += tile_indirect_args_uav.Load(64u + b * 4u);
+    }
+
+    uint admitted_total = min(total_candidates, tile_budget);
+    if (dispatch_thread_id.x == 0u) {
+        tile_indirect_args_uav.Store(0, admitted_total);
+    }
+
+    if (dispatch_thread_id.x >= morton_limit) {
+        return;
+    }
+
+    uint morton_mask = morton_limit - 1u;
+    uint frame_xor = ((policy_flags.w * 2654435761u) & morton_mask) & ~3u;
+    uint2 coord = range_decode_morton_2d(dispatch_thread_id.x ^ frame_xor);
+    if (coord.x >= tiles_x || coord.y >= tiles_y) {
+        return;
+    }
+
+    uint tile_id = coord.y * tiles_x + coord.x;
+    if (tile_id >= total_tiles) {
+        return;
+    }
+
+    uint meta = tile_candidate_meta_uav[tile_id];
+    if ((meta & 0x80000000u) == 0u) {
+        return;
+    }
+
+    uint bucket = (meta >> 24u) & 7u;
+    bool is_leading = ((meta >> 23u) & 1u) != 0u;
+
+    uint bucket_start = 0u;
+    [unroll]
+    for (uint b2 = 0u; b2 < 8u; ++b2) {
+        if (b2 < bucket) {
+            bucket_start += tile_indirect_args_uav.Load(64u + b2 * 4u);
+        }
+    }
+
+    uint global_slot = tile_budget;
+    if (bucket_start < tile_budget) {
+        uint local_slot = 0u;
+        tile_indirect_args_uav.InterlockedAdd(96u + bucket * 4u, 1u, local_slot);
+        global_slot = bucket_start + local_slot;
+    }
+
+    uint unused_val;
+    if (global_slot < tile_budget) {
+        tile_job_queue_uav[global_slot] = (coord.x & 0x7FFu) | ((coord.y & 0x7FFu) << 11u) | (bucket << 24u);
+        tile_indirect_args_uav.InterlockedAdd(20, 1u, unused_val);
+        if (is_leading) {
+            tile_indirect_args_uav.InterlockedAdd(44, 1u, unused_val);
+        }
+    } else {
+        uint2 dir_entry = out_tile_dir_uav[coord];
+        uint new_state = (policy_flags.y != 0u && motion_4d_params.z > 0.05) ? 2u : 4u;
+        dir_entry.x = (dir_entry.x & ~7u) | new_state;
+        out_tile_dir_uav[coord] = dir_entry;
+        tile_indirect_args_uav.InterlockedAdd(32, 1u, unused_val);
+        if (new_state == 2u) {
+            tile_indirect_args_uav.InterlockedAdd(24, 1u, unused_val);
+        }
+    }
+}
+
+[numthreads(8, 8, 1)]
+void range_tile_execute_main(
+    uint3 group_id : SV_GroupID,
+    uint3 group_thread_id : SV_GroupThreadID) {
+    uint job_idx = (exec_use_slice != 0u) ? (exec_tile_offset + group_id.x) : group_id.x;
+    if (exec_use_slice != 0u) {
+        uint admitted_total = tile_indirect_args_uav.Load(0);
+        if (job_idx >= admitted_total) {
+            return;
+        }
+    }
+    uint packed = tile_job_queue_uav[job_idx];
+    uint tile_x = packed & 0x7FFu;
+    uint tile_y = (packed >> 11u) & 0x7FFu;
+
+    uint tile_w = tile_grid_params.x;
+    uint tile_h = tile_grid_params.y;
+    uint viewport_width = viewport_and_budget.x;
+    uint viewport_height = viewport_and_budget.y;
+    float2 inv_viewport = float2(camera_up_rcp_width.w, camera_forward_rcp_height.w);
+
+    uint tile_origin_x = tile_x * tile_w;
+    uint tile_origin_y = tile_y * tile_h;
+    uint load_iters = (uint)(ball_center_stress.w + 0.5);
+    uint load_kind = (uint)(motion_4d_extra.z + 0.5);
+    bool aniso_enabled = light1_pos_radius.y > 0.5;
+    float scene_time = previous_camera_forward_time.w;
+    uint shader_flags = (uint)(light1_pos_radius.w + 0.5);
+
+    float3 cam_pos = camera_position_tan_y.xyz;
+    float3 cam_r = camera_right_tan_x.xyz * camera_right_tan_x.w;
+    float3 cam_u = camera_up_rcp_width.xyz * camera_position_tan_y.w;
+    float3 cam_f = camera_forward_rcp_height.xyz;
+    float dx_ndc = 2.0 * camera_up_rcp_width.w;
+    float dy_ndc = -2.0 * camera_forward_rcp_height.w;
+
+    uint local_linear = group_thread_id.y * 8u + group_thread_id.x;
+    bool hier_subtile_mode = (motion_4d_extra.w > 0.5) && (tile_w == 16u) && (tile_h == 16u);
+    if (hier_subtile_mode) {
+        if (local_linear == 0u) {
+            uint tile_id = tile_y * tile_grid_params.z + tile_x;
+            uint sub_mask = tile_candidate_meta_uav[tile_id] & 0xFFFFu;
+            if (sub_mask == 0u) sub_mask = 0xFFFFu;
+            uint cnt = 0u;
+            [unroll]
+            for (uint sb = 0u; sb < 16u; ++sb) {
+                if ((sub_mask & (1u << sb)) != 0u) {
+                    g_active_subtiles[cnt] = sb;
+                    cnt += 1u;
+                }
+            }
+            g_active_subtile_count = cnt;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    bool anchor_reproj_enabled = (anchor_ctrl.x != 0u);
+    uint cur_anchor_gen = anchor_ctrl.y;
+    uint cur_anchor_slot = anchor_ctrl.z & 15u;
+
+    uint local_shaded = 0u;
+    uint total_exec_pixels = hier_subtile_mode ? (g_active_subtile_count * 16u) : (tile_w * tile_h);
+
+    for (uint pix_i = local_linear; pix_i < total_exec_pixels; pix_i += 64u) {
+        uint lx = 0u;
+        uint ly = 0u;
+        if (hier_subtile_mode) {
+            uint sub_id = g_active_subtiles[pix_i >> 4u];
+            uint sub_px = pix_i & 15u;
+            lx = (sub_id & 3u) * 4u + (sub_px & 3u);
+            ly = (sub_id >> 2u) * 4u + (sub_px >> 2u);
+        } else {
+            lx = pix_i % tile_w;
+            ly = pix_i / tile_w;
+        }
+        uint px = tile_origin_x + lx;
+        uint py = tile_origin_y + ly;
+        if (px >= viewport_width || py >= viewport_height) {
+            continue;
+        }
+        local_shaded += 1u;
+
+        uint vis_raw = cur_vis_raw_texture.Load(int3(px, py, 0));
+        if (vis_raw == 0u) {
+            out_color_uav[uint2(px, py)] = float4(0.035, 0.050, 0.068, 1.0);
+            out_vis_uav[uint2(px, py)] = 0u;
+            continue;
+        }
+
+        uint inst_idx = (vis_raw >> 25u) - 1u;
+        bool is_viewmodel = ((vis_raw >> 24u) & 1u) != 0u;
+        uint tri_id = vis_raw & 0xFFFFFFu;
+        uint id_tag = ((inst_idx + 1u) & 63u) | (is_viewmodel ? 64u : 0u);
+
+        uint base_i = tri_id * 3u;
+        RangeVertexGpu v0 = range_vertices[range_indices[base_i + 0u]];
+        RangeVertexGpu v1 = range_vertices[range_indices[base_i + 1u]];
+        RangeVertexGpu v2 = range_vertices[range_indices[base_i + 2u]];
+        InstanceData inst = range_instances[inst_idx];
+
+        float3 wp0 = mul(inst.model, float4(v0.position, 1.0)).xyz;
+        float3 wp1 = mul(inst.model, float4(v1.position, 1.0)).xyz;
+        float3 wp2 = mul(inst.model, float4(v2.position, 1.0)).xyz;
+
+        float2 curr_uv = (float2((float)px, (float)py) + 0.5) * inv_viewport;
+        float2 p_ndc = float2(curr_uv.x * 2.0 - 1.0, 1.0 - curr_uv.y * 2.0);
+        float3 rd = cam_r * p_ndc.x + cam_u * p_ndc.y + cam_f;
+        float3 rd_x = rd + cam_r * dx_ndc;
+        float3 rd_y = rd + cam_u * dy_ndc;
+
+        float3 e1 = wp1 - wp0;
+        float3 e2 = wp2 - wp0;
+        float3 s = cam_pos - wp0;
+        float3 b = intersect_ray_triangle_bary(cam_pos, rd, wp0, e1, e2, s);
+        float3 bx = intersect_ray_triangle_bary(cam_pos, rd_x, wp0, e1, e2, s);
+        float3 by = intersect_ray_triangle_bary(cam_pos, rd_y, wp0, e1, e2, s);
+
+        float3 world_pos = wp0 * b.x + wp1 * b.y + wp2 * b.z;
+        float3 wn0 = normalize(mul(inst.model, float4(v0.normal, 0.0)).xyz);
+        float3 wn1 = normalize(mul(inst.model, float4(v1.normal, 0.0)).xyz);
+        float3 wn2 = normalize(mul(inst.model, float4(v2.normal, 0.0)).xyz);
+        float3 wt0 = normalize(mul(inst.model, float4(v0.tangent, 0.0)).xyz);
+        float3 wt1 = normalize(mul(inst.model, float4(v1.tangent, 0.0)).xyz);
+        float3 wt2 = normalize(mul(inst.model, float4(v2.tangent, 0.0)).xyz);
+
+        float3 geo_n = normalize(wn0 * b.x + wn1 * b.y + wn2 * b.z);
+        float3 geo_nx = normalize(wn0 * bx.x + wn1 * bx.y + wn2 * bx.z);
+        float3 geo_ny = normalize(wn0 * by.x + wn1 * by.y + wn2 * by.z);
+        float3 geo_t = normalize(wt0 * b.x + wt1 * b.y + wt2 * b.z);
+
+        float2 uv = v0.uv * b.x + v1.uv * b.y + v2.uv * b.z;
+        float2 uv_x = v0.uv * bx.x + v1.uv * bx.y + v2.uv * bx.z;
+        float2 uv_y = v0.uv * by.x + v1.uv * by.y + v2.uv * by.z;
+        float em_w = v0.emissive_weight * b.x + v1.emissive_weight * b.y + v2.emissive_weight * b.z;
+
+        float3 shaded = shade_range_surface_pbr(
+            world_pos,
+            geo_n,
+            geo_t,
+            uv,
+            uv_x - uv,
+            uv_y - uv,
+            geo_nx - geo_n,
+            geo_ny - geo_n,
+            v0.material_id,
+            inst.tint_emissive,
+            em_w,
+            is_viewmodel,
+            aniso_enabled,
+            scene_time,
+            shader_flags,
+            cam_pos,
+            cam_f,
+            light0_pos_radius,
+            pbr_hero_albedo,
+            pbr_hero_normal,
+            pbr_hero_orm,
+            linear_clamp_sampler);
+
+        if (load_iters > 0u) {
+            shaded = saturate(shaded + range_synthetic_stress(world_pos, geo_n, curr_uv, load_iters, load_kind));
+        }
+
+        float cur_z = cur_depth_texture.Load(int3(px, py, 0));
+        float3 dm_exec = world_pos - light0_pos_radius.xyz;
+        float muzzle_irrad_exec = light0_pos_radius.w / (1.0 + 0.35 * dot(dm_exec, dm_exec));
+        bool pixel_muzzle_lit = (light0_pos_radius.w > 0.02) && (is_viewmodel || muzzle_irrad_exec > 0.03);
+        bool store_anchor = anchor_reproj_enabled && (inst_idx == 0u) && !pixel_muzzle_lit;
+        out_color_uav[uint2(px, py)] = float4(shaded, 1.0);
+        out_vis_uav[uint2(px, py)] = range_pack_vis(id_tag, 0u, 0u, cur_anchor_slot, store_anchor, pixel_muzzle_lit);
+        if (store_anchor) {
+            anchor_color_uav[uint3(px, py, cur_anchor_slot)] = float4(saturate(shaded), 1.0);
+            anchor_depth_uav[uint3(px, py, cur_anchor_slot)] = cur_z;
+            anchor_meta_uav[uint3(px, py, cur_anchor_slot)] = (id_tag & 127u) | ((cur_anchor_gen & 0x01FFFFFFu) << 7u);
+        }
+    }
+
+    uint wave_shaded = WaveActiveSum(local_shaded);
+    if (WaveIsFirstLane() && wave_shaded > 0u) {
+        uint unused_val;
+        tile_indirect_args_uav.InterlockedAdd(40, wave_shaded, unused_val);
+    }
+
+    if (group_thread_id.x == 0u && group_thread_id.y == 0u) {
+        uint2 dir_entry = out_tile_dir_uav[uint2(tile_x, tile_y)];
+        uint next_ver = (((dir_entry.y >> 24u) & 255u) + 1u) & 255u;
+        dir_entry.y = (dir_entry.y & 0x0000FFFFu) | (next_ver << 24u);
+        out_tile_dir_uav[uint2(tile_x, tile_y)] = dir_entry;
+    }
+}

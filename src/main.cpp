@@ -2,6 +2,7 @@
 #include "renderer.h"
 #include "runtime_state.h"
 #include "simulation.h"
+#include "tactical_range.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -79,6 +80,7 @@ public:
     }
 
     void update_config(
+        continuous_render_lab::SceneMode scene_mode,
         continuous_render_lab::DemoScenario scenario,
         continuous_render_lab::DiagnosticView view,
         continuous_render_lab::TileShape tile_shape,
@@ -115,6 +117,7 @@ public:
         std::int32_t fixed_dt_us,
         std::uint32_t sram_bytes) {
         const auto dims = continuous_render_lab::tile_dimensions_for_shape(tile_shape);
+        std::atomic_ref<std::int32_t>(state_->scene_mode).store(static_cast<std::int32_t>(scene_mode), std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->scenario).store(static_cast<std::int32_t>(scenario), std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->diagnostic_view).store(static_cast<std::int32_t>(view), std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->tile_shape).store(static_cast<std::int32_t>(tile_shape), std::memory_order_release);
@@ -172,6 +175,25 @@ public:
         std::atomic_ref<std::int32_t>(state_->motion_speed_milli).store(static_cast<std::int32_t>(motion.motion_speed * 1000.0f), std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->decel_boost_milli).store(static_cast<std::int32_t>(motion.decel_boost * 1000.0f), std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->pending_step_frames).store(pending_steps, std::memory_order_release);
+    }
+
+    void update_range_telemetry(
+        const continuous_render_lab::TacticalHudSnapshot& hud,
+        const continuous_render_lab::EcsLuaTelemetry& ecs) {
+        std::atomic_ref<std::int32_t>(state_->range_ammo).store(hud.ammo_in_mag, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->range_reserve).store(hud.ammo_reserve, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->range_shots).store(hud.shots_fired, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->range_hits).store(hud.hits, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->range_headshots).store(hud.headshots, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->range_score).store(hud.score, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->range_targets_up).store(hud.targets_up, std::memory_order_release);
+        std::atomic_ref<std::uint32_t>(state_->ecs_entity_count).store(ecs.entity_count, std::memory_order_release);
+        std::atomic_ref<std::uint32_t>(state_->ecs_renderable_count).store(ecs.renderable_count, std::memory_order_release);
+        std::atomic_ref<std::uint32_t>(state_->ecs_physics_body_count).store(ecs.physics_body_count, std::memory_order_release);
+        std::atomic_ref<std::uint32_t>(state_->lua_loaded_scripts).store(ecs.lua_loaded_scripts, std::memory_order_release);
+        std::atomic_ref<std::uint32_t>(state_->lua_reload_count).store(ecs.lua_reload_count, std::memory_order_release);
+        std::atomic_ref<std::uint32_t>(state_->lua_error_count).store(ecs.lua_error_count, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->hero_pistol_gltf_loaded).store(ecs.hero_pistol_gltf_loaded ? 1 : 0, std::memory_order_release);
     }
 
     void record_light_invalidated(std::uint32_t count) {
@@ -406,12 +428,14 @@ struct BudgetGovernor {
 
 struct AppContext {
     continuous_render_lab::SceneSimulation simulation;
+    continuous_render_lab::TacticalRangeSimulation tactical_range;
     continuous_render_lab::FramePacer pacer;
     LoadCalibrator calibrator;
     BudgetGovernor governor;
     continuous_render_lab::Renderer* renderer = nullptr;
     RuntimeStatePublisher* publisher = nullptr;
     HWND window = nullptr;
+    continuous_render_lab::SceneMode scene_mode = continuous_render_lab::SceneMode::tactical_range;
     continuous_render_lab::DiagnosticView view = continuous_render_lab::DiagnosticView::tiles_4d;
     continuous_render_lab::TileShape tile_shape = continuous_render_lab::TileShape::square_16x16;
     continuous_render_lab::LoadKind load_kind = continuous_render_lab::LoadKind::alu;
@@ -425,12 +449,14 @@ struct AppContext {
     bool coarse_blur_enabled = true;
     bool leading_edge_enabled = true;
     bool cache_reuse_enabled = true;
-    bool tile_grid_enabled = true;
+    bool tile_grid_enabled = false;
     bool pbr_enabled = true;
     bool light_inval_enabled = true;
     bool decoupled_light_enabled = true;
     bool anchor_reproj_enabled = true;
     bool async_present_enabled = false;
+    bool range_ads_hold = false;
+    bool range_ads_cli = false;
     std::int64_t async_paint_count = 0;
     std::int64_t async_reused_presents = 0;
     double smoothed_paint_interval_us = 8333.0;
@@ -512,6 +538,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_KILLFOCUS:
             set_mouse_look(*app, false);
             app->mouse_drag_active = false;
+            app->range_ads_hold = false;
             return 0;
         case WM_SIZE:
             if (wparam != SIZE_MINIMIZED && app->renderer) {
@@ -531,16 +558,32 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             }
             return 0;
         case WM_LBUTTONDOWN:
-            app->mouse_drag_active = true;
-            app->last_mouse_pos = POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-            SetCapture(hwnd);
+            if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                app->tactical_range.request_fire();
+            }
+            if (!app->mouse_look_locked) {
+                app->mouse_drag_active = true;
+                app->last_mouse_pos = POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                SetCapture(hwnd);
+            }
             return 0;
         case WM_LBUTTONUP:
-            app->mouse_drag_active = false;
-            ReleaseCapture();
+            if (app->mouse_drag_active) {
+                app->mouse_drag_active = false;
+                ReleaseCapture();
+            }
             return 0;
         case WM_RBUTTONDOWN:
-            set_mouse_look(*app, !app->mouse_look_locked);
+            if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                app->range_ads_hold = true;
+            } else {
+                set_mouse_look(*app, !app->mouse_look_locked);
+            }
+            return 0;
+        case WM_RBUTTONUP:
+            if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                app->range_ads_hold = false;
+            }
             return 0;
         case WM_MOUSEMOVE:
             if (app->mouse_drag_active && !app->mouse_look_locked) {
@@ -677,6 +720,26 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 }
                 return 0;
             }
+            if (wparam == VK_F6) {
+                app->scene_mode = (app->scene_mode == continuous_render_lab::SceneMode::tactical_range)
+                    ? continuous_render_lab::SceneMode::sdf_corridor
+                    : continuous_render_lab::SceneMode::tactical_range;
+                app->range_ads_hold = false;
+                app->range_ads_cli = false;
+                if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                    app->simulation.reset_for_tactical_range();
+                    app->tactical_range.reset();
+                } else {
+                    app->simulation.set_range_camera_modifiers(60.0f * 3.1415926535f / 180.0f, 0.0f, 0.0f, false);
+                    app->simulation.reset();
+                }
+                if (app->renderer) app->renderer->invalidate_cache();
+                return 0;
+            }
+            if (wparam == VK_F9) {
+                app->tactical_range.reload_lua_scripts();
+                return 0;
+            }
             if (wparam == 'O') {
                 app->overlay_enabled = !app->overlay_enabled;
                 return 0;
@@ -686,8 +749,17 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 return 0;
             }
             if (wparam == 'R') {
-                app->simulation.reset();
-                if (app->renderer) app->renderer->invalidate_cache();
+                const bool shift_down = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range && !shift_down) {
+                    app->tactical_range.request_reload();
+                } else if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                    app->simulation.reset_for_tactical_range();
+                    app->tactical_range.reset();
+                    if (app->renderer) app->renderer->invalidate_cache();
+                } else {
+                    app->simulation.reset();
+                    if (app->renderer) app->renderer->invalidate_cache();
+                }
                 return 0;
             }
             if (wparam == 'M') {
@@ -715,7 +787,12 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     app->paused = false;
                     break;
                 case continuous_render_lab::ControlCommand::scene_reset:
-                    app->simulation.reset();
+                    if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                        app->simulation.reset_for_tactical_range();
+                        app->tactical_range.reset();
+                    } else {
+                        app->simulation.reset();
+                    }
                     if (app->renderer) app->renderer->invalidate_cache();
                     break;
                 case continuous_render_lab::ControlCommand::toggle_motion_demo:
@@ -827,6 +904,37 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 case continuous_render_lab::ControlCommand::capture_frame:
                     app->pending_capture_tag = static_cast<std::uint32_t>(std::max(val, 1));
                     break;
+                case continuous_render_lab::ControlCommand::set_scene_mode: {
+                    const auto next_mode = (val == 0)
+                        ? continuous_render_lab::SceneMode::tactical_range
+                        : continuous_render_lab::SceneMode::sdf_corridor;
+                    if (app->scene_mode != next_mode) {
+                        app->scene_mode = next_mode;
+                        app->range_ads_hold = false;
+                        app->range_ads_cli = false;
+                        if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                            app->simulation.reset_for_tactical_range();
+                            app->tactical_range.reset();
+                        } else {
+                            app->simulation.set_range_camera_modifiers(60.0f * 3.1415926535f / 180.0f, 0.0f, 0.0f, false);
+                            app->simulation.reset();
+                        }
+                        if (app->renderer) app->renderer->invalidate_cache();
+                    }
+                    break;
+                }
+                case continuous_render_lab::ControlCommand::range_fire:
+                    app->tactical_range.request_fire();
+                    break;
+                case continuous_render_lab::ControlCommand::range_reload:
+                    app->tactical_range.request_reload();
+                    break;
+                case continuous_render_lab::ControlCommand::range_ads:
+                    app->range_ads_cli = (val != 0);
+                    break;
+                case continuous_render_lab::ControlCommand::reload_lua:
+                    app->tactical_range.reload_lua_scripts();
+                    break;
             }
             if (app->publisher) {
                 app->publisher->record_event(continuous_render_lab::RuntimeEventType::config_updated, static_cast<std::int32_t>(cmd), val);
@@ -893,6 +1001,22 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 
     try {
         continuous_render_lab::Renderer renderer(hwnd);
+        {
+            const auto& meta = renderer.range_geometry_meta();
+            app.tactical_range.set_hero_pistol_geometry_meta(
+                meta.hero_pistol_gltf_loaded,
+                meta.pistol_slide_offset,
+                meta.pistol_hammer_offset,
+                meta.pistol_trigger_offset,
+                meta.pistol_magazine_offset,
+                meta.pistol_muzzle_offset,
+                meta.pistol_eject_offset,
+                meta.pistol_ads_sight_y);
+            if (app.scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                app.simulation.reset_for_tactical_range();
+                app.tactical_range.reset();
+            }
+        }
         RuntimeStatePublisher publisher(
             renderer.allow_tearing_enabled(),
             renderer.waitable_swap_chain_enabled(),
@@ -967,9 +1091,32 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 renderer.invalidate_cache();
             }
 
+            if (app.scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                app.tactical_range.set_ads_requested(app.range_ads_hold || app.range_ads_cli);
+                app.simulation.set_range_camera_modifiers(
+                    app.tactical_range.current_vertical_fov_radians(),
+                    app.tactical_range.camera_recoil_pitch_radians(),
+                    app.tactical_range.camera_recoil_yaw_radians(),
+                    true);
+            } else {
+                app.simulation.set_range_camera_modifiers(60.0f * 3.1415926535f / 180.0f, 0.0f, 0.0f, false);
+            }
+
             app.simulation.advance(step_dt, effective_paused, input);
+            if (app.scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                app.tactical_range.step(step_dt, effective_paused, app.simulation.current_camera_basis());
+                app.simulation.set_range_camera_modifiers(
+                    app.tactical_range.current_vertical_fov_radians(),
+                    app.tactical_range.camera_recoil_pitch_radians(),
+                    app.tactical_range.camera_recoil_yaw_radians(),
+                    true);
+            }
             frame_id += 1;
             const auto snapshot = app.simulation.capture_snapshot(frame_id);
+            continuous_render_lab::TacticalRangeFrame range_frame{};
+            if (app.scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                app.tactical_range.build_render_frame(snapshot.camera, snapshot.previous_camera, range_frame);
+            }
 
             std::filesystem::path cap_path;
             const wchar_t* cap_ptr = nullptr;
@@ -994,6 +1141,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 
             continuous_render_lab::RenderFrameConfig cfg{};
             cfg.snapshot = snapshot;
+            cfg.scene_mode = app.scene_mode;
+            cfg.range_frame = (app.scene_mode == continuous_render_lab::SceneMode::tactical_range) ? &range_frame : nullptr;
             cfg.tile_shape = app.tile_shape;
             cfg.diagnostic_view = app.view;
             cfg.tile_budget_pct = effective_budget_pct;
@@ -1112,10 +1261,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                     app.async_present_enabled ? "ON" : "OFF",
                     app.governor.enabled ? (app.governor.bypass_active ? "BYP" : "AUTO") : "MAN",
                     app.load_pct);
-                std::snprintf(
-                    line3,
-                    sizeof(line3),
-                    "[SPC]4D [8]DYNLT [G]CLN [N]ASYNC [H]GOV [S]SHP [F1-F5]");
+                if (app.scene_mode == continuous_render_lab::SceneMode::tactical_range) {
+                    const auto ecs_t = app.tactical_range.ecs_lua_telemetry();
+                    std::snprintf(
+                        line3,
+                        sizeof(line3),
+                        "RANGE AMMO:%d/%d HIT:%d SCR:%d TGT:%d LUA:%u [F6]SCN [F9]LUA",
+                        range_frame.hud.ammo_in_mag,
+                        range_frame.hud.ammo_reserve,
+                        range_frame.hud.hits,
+                        range_frame.hud.score,
+                        range_frame.hud.targets_up,
+                        ecs_t.lua_loaded_scripts);
+                } else {
+                    std::snprintf(
+                        line3,
+                        sizeof(line3),
+                        "[SPC]4D [8]DYNLT [G]CLN [N]ASYNC [H]GOV [S]SHP [F6]RANGE");
+                }
                 write_hud_line(hud.lines[0], line0);
                 write_hud_line(hud.lines[1], line1);
                 write_hud_line(hud.lines[2], line2);
@@ -1131,6 +1294,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 app.resize_count,
                 app.pacer.nominal_refresh_hz());
             publisher.update_config(
+                app.scene_mode,
                 app.simulation.scenario(),
                 app.view,
                 app.tile_shape,
@@ -1174,6 +1338,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 pitch_deg,
                 snapshot.motion_4d,
                 app.pending_step_frames);
+            {
+                const auto range_hud = (app.scene_mode == continuous_render_lab::SceneMode::tactical_range)
+                    ? range_frame.hud
+                    : app.tactical_range.hud_snapshot(snapshot.camera);
+                publisher.update_range_telemetry(range_hud, app.tactical_range.ecs_lua_telemetry());
+            }
 
             continuous_render_lab::RuntimeFrameSample sample{};
             sample.frame_id = frame_id;

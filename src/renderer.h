@@ -1,8 +1,11 @@
 #pragma once
 
 #include "frame_pacer.h"
+#include "pbr_assets.h"
+#include "range_mesh.h"
 #include "runtime_state.h"
 #include "simulation.h"
+#include "tactical_range.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -56,8 +59,21 @@ struct FrameExecutionResult {
     bool async_reused_present = false;
 };
 
+struct RangeGeometryMeta {
+    bool hero_pistol_gltf_loaded = false;
+    Float3 pistol_slide_offset{0.0f, 0.0f, 0.0f};
+    Float3 pistol_hammer_offset{0.0f, 0.0f, 0.0f};
+    Float3 pistol_trigger_offset{0.0f, 0.0f, 0.0f};
+    Float3 pistol_magazine_offset{0.0f, 0.0f, 0.0f};
+    Float3 pistol_muzzle_offset{0.0f, 0.042f, 0.145f};
+    Float3 pistol_eject_offset{0.028f, 0.050f, 0.025f};
+    float pistol_ads_sight_y = 0.068f;
+};
+
 struct RenderFrameConfig {
     SceneSnapshot snapshot{};
+    SceneMode scene_mode = SceneMode::tactical_range;
+    const TacticalRangeFrame* range_frame = nullptr;
     TileShape tile_shape = TileShape::square_16x16;
     DiagnosticView diagnostic_view = DiagnosticView::tiles_4d;
     std::int32_t tile_budget_pct = 18;
@@ -98,12 +114,15 @@ public:
     bool waitable_swap_chain_enabled() const { return frame_latency_waitable_object_ != nullptr; }
     bool gpu_timing_available() const { return timestamp_frequency_ > 0; }
     std::uint32_t directory_sram_bytes(TileShape shape) const;
+    const RangeGeometryMeta& range_geometry_meta() const { return range_geometry_meta_; }
 
 private:
     static constexpr UINT swap_chain_buffer_count = 2;
     static constexpr UINT cache_slot_count = 3;
     static constexpr UINT anchor_slice_count = 16;
     static constexpr UINT compute_descriptors_per_slot = 23;
+    static constexpr UINT range_compute_descriptors_per_slot = 30;
+    static constexpr UINT max_range_instances = 64;
     static constexpr UINT present_descriptors_per_slot = 3;
     static constexpr UINT max_tile_capacity = 262144;
     static constexpr UINT indirect_u32_count = 32;
@@ -144,6 +163,7 @@ private:
     void create_constant_buffers();
     void create_tile_uarch_buffers();
     void create_pbr_textures();
+    void create_range_assets_and_meshes();
     void create_timestamp_resources();
     void create_swap_chain_targets();
     void create_cache_targets();
@@ -204,6 +224,10 @@ private:
     Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_chain_;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtv_heap_;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> compute_heap_;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> range_compute_heap_;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> range_pbr_srv_heap_;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> range_rtv_heap_;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> range_dsv_heap_;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> present_srv_heap_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, swap_chain_buffer_count> render_targets_;
     std::array<Microsoft::WRL::ComPtr<ID3D12CommandAllocator>, swap_chain_buffer_count> command_allocators_;
@@ -230,6 +254,39 @@ private:
     Microsoft::WRL::ComPtr<ID3D12CommandSignature> dispatch_command_signature_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> present_root_signature_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> present_pipeline_;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> range_gfx_root_signature_;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> range_transparent_root_signature_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> range_vis_pipeline_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> range_transparent_pipeline_;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> range_compute_root_signature_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> range_feeder_pipeline_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> range_admit_pipeline_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> range_execute_pipeline_;
+    PbrAssetBundle pbr_assets_{};
+    RangeGeometryMeta range_geometry_meta_{};
+    std::array<RangeSubmesh, static_cast<std::size_t>(RangeMeshKind::count)> range_submeshes_{};
+    Microsoft::WRL::ComPtr<ID3D12Resource> range_vertex_buffer_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> range_index_buffer_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> range_instance_buffer_;
+    std::uint8_t* mapped_range_instances_ = nullptr;
+    D3D12_VERTEX_BUFFER_VIEW range_vb_view_{};
+    D3D12_INDEX_BUFFER_VIEW range_ib_view_{};
+    UINT range_vertex_count_ = 0;
+    UINT range_index_count_ = 0;
+    Microsoft::WRL::ComPtr<ID3D12Resource> range_vis_raw_target_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> range_motion_target_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> range_dsv_target_;
+    D3D12_RESOURCE_STATES range_vis_raw_state_ = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_STATES range_motion_state_ = D3D12_RESOURCE_STATE_COMMON;
+    Microsoft::WRL::ComPtr<ID3D12Resource> range_scene_cb_;
+    std::uint8_t* mapped_range_scene_cb_ = nullptr;
+    float prev_muzzle_intensity_ = 0.0f;
+    Float3 prev_muzzle_pos_{0.0f, 0.0f, 0.0f};
+    double prev_range_scene_time_ = 0.0;
+    SceneMode last_scene_mode_ = SceneMode::tactical_range;
+    bool paint_is_range_ = false;
+    std::array<RangeDrawCall, 16> inflight_transparent_draws_{};
+    UINT inflight_transparent_count_ = 0;
     Microsoft::WRL::ComPtr<ID3D12Resource> tile_job_queue_uav_;
     Microsoft::WRL::ComPtr<ID3D12Resource> tile_candidate_meta_uav_;
     Microsoft::WRL::ComPtr<ID3D12Resource> tile_indirect_args_uav_;

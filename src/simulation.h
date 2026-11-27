@@ -203,10 +203,26 @@ public:
         scene_time_seconds_ = 0.0;
         has_previous_ = false;
         previous_speed_ = 0.0f;
-        manual_position_ = Float3{0.0f, 1.50f, 1.8f};
+        manual_position_ = clamp_to_range_bay_ ? Float3{0.0f, 1.42f, 1.2f} : Float3{0.0f, 1.50f, 1.8f};
         manual_yaw_ = 0.0f;
         manual_pitch_ = 0.0f;
+        recoil_yaw_offset_ = 0.0f;
+        recoil_pitch_offset_ = 0.0f;
         last_motion_4d_ = MotionTelemetry4D{};
+    }
+
+    void reset_for_tactical_range() {
+        clamp_to_range_bay_ = true;
+        vertical_fov_override_ = 1.15f;
+        scenario_ = DemoScenario::manual;
+        reset();
+    }
+
+    void set_range_camera_modifiers(float vertical_fov_rad, float recoil_pitch_rad, float recoil_yaw_rad, bool clamp_to_bay) {
+        vertical_fov_override_ = vertical_fov_rad;
+        recoil_pitch_offset_ = recoil_pitch_rad;
+        recoil_yaw_offset_ = recoil_yaw_rad;
+        clamp_to_range_bay_ = clamp_to_bay;
     }
 
     void set_scenario(DemoScenario scenario) {
@@ -282,26 +298,44 @@ public:
         if (scenario_ == DemoScenario::manual) {
             constexpr float mouse_sensitivity = 0.0032f;
             const float step = static_cast<float>(delta_seconds);
-            manual_yaw_ += input.yaw_axis * 1.4f * step + input.mouse_delta_x_px * mouse_sensitivity;
+            const float active_fov = vertical_fov_override_ > 0.1f ? vertical_fov_override_ : 1.04719755f;
+            const float fov_scale = vertical_fov_override_ > 0.1f ? (vertical_fov_override_ / 1.15f) : 1.0f;
+            manual_yaw_ += input.yaw_axis * 1.4f * step + input.mouse_delta_x_px * mouse_sensitivity * fov_scale;
             manual_pitch_ = std::clamp(
-                manual_pitch_ + input.pitch_axis * 1.1f * step - input.mouse_delta_y_px * mouse_sensitivity,
+                manual_pitch_ + input.pitch_axis * 1.1f * step - input.mouse_delta_y_px * mouse_sensitivity * fov_scale,
                 -1.10f,
                 1.10f);
-            const CameraBasis basis = make_camera_basis(manual_position_, manual_yaw_, manual_pitch_, 1.04719755f);
+            const CameraBasis basis = make_camera_basis(manual_position_, manual_yaw_, manual_pitch_, active_fov);
             const float move_speed = 4.5f * step;
-            simd::advance_clamped_position(
-                manual_position_.x,
-                manual_position_.y,
-                manual_position_.z,
-                (basis.forward.x * input.forward_axis + basis.right.x * input.right_axis) * move_speed,
-                input.vertical_axis * move_speed,
-                (basis.forward.z * input.forward_axis + basis.right.z * input.right_axis) * move_speed,
-                -3.5f,
-                0.45f,
-                0.4f,
-                3.5f,
-                3.15f,
-                24.5f);
+            if (clamp_to_range_bay_) {
+                simd::advance_clamped_position(
+                    manual_position_.x,
+                    manual_position_.y,
+                    manual_position_.z,
+                    (basis.forward.x * input.forward_axis + basis.right.x * input.right_axis) * move_speed,
+                    0.0f,
+                    (basis.forward.z * input.forward_axis + basis.right.z * input.right_axis) * move_speed,
+                    -5.6f,
+                    1.42f,
+                    -0.8f,
+                    5.6f,
+                    1.42f,
+                    2.85f);
+            } else {
+                simd::advance_clamped_position(
+                    manual_position_.x,
+                    manual_position_.y,
+                    manual_position_.z,
+                    (basis.forward.x * input.forward_axis + basis.right.x * input.right_axis) * move_speed,
+                    input.vertical_axis * move_speed,
+                    (basis.forward.z * input.forward_axis + basis.right.z * input.right_axis) * move_speed,
+                    -3.5f,
+                    0.45f,
+                    0.4f,
+                    3.5f,
+                    3.15f,
+                    24.5f);
+            }
         }
     }
 
@@ -316,12 +350,14 @@ public:
     }
 
     SceneSnapshot capture_snapshot(std::int64_t frame_id) {
-        constexpr float vertical_fov_radians = 1.04719755f;
+        const float vertical_fov_radians = vertical_fov_override_ > 0.1f ? vertical_fov_override_ : 1.04719755f;
         Float3 current_pos{};
         float current_yaw = 0.0f;
         float current_pitch = 0.0f;
         sample_pose(current_pos, current_yaw, current_pitch);
-        const CameraBasis current_camera = make_camera_basis(current_pos, current_yaw, current_pitch, vertical_fov_radians);
+        const float applied_yaw = current_yaw + recoil_yaw_offset_;
+        const float applied_pitch = std::clamp(current_pitch + recoil_pitch_offset_, -1.25f, 1.25f);
+        const CameraBasis current_camera = make_camera_basis(current_pos, applied_yaw, applied_pitch, vertical_fov_radians);
         const Float3 current_ball = evaluate_ball_center(scene_time_seconds_, scenario_);
         const Float3 current_light0 = evaluate_light0_position(scene_time_seconds_, scenario_);
 
@@ -407,6 +443,15 @@ public:
         };
     }
 
+    CameraBasis current_camera_basis() const {
+        const float fov = vertical_fov_override_ > 0.1f ? vertical_fov_override_ : 1.04719755f;
+        Float3 pos{};
+        float yaw = 0.0f;
+        float pitch = 0.0f;
+        sample_pose(pos, yaw, pitch);
+        return make_camera_basis(pos, yaw + recoil_yaw_offset_, std::clamp(pitch + recoil_pitch_offset_, -1.25f, 1.25f), fov);
+    }
+
 private:
     void sample_pose(Float3& out_pos, float& out_yaw, float& out_pitch) const {
         if (scenario_ == DemoScenario::manual) {
@@ -416,6 +461,11 @@ private:
             return;
         }
         evaluate_scripted_pose(scene_time_seconds_, scenario_, out_pos, out_yaw, out_pitch);
+        if (clamp_to_range_bay_) {
+            out_pos.x = std::clamp(out_pos.x, -4.5f, 4.5f);
+            out_pos.y = 1.42f;
+            out_pos.z = std::clamp(out_pos.z, 0.2f, 2.5f);
+        }
     }
 
     void sync_manual_pose_from_current() {
@@ -436,6 +486,10 @@ private:
     Float3 manual_position_{0.0f, 1.50f, 1.8f};
     float manual_yaw_ = 0.0f;
     float manual_pitch_ = 0.0f;
+    float vertical_fov_override_ = 0.0f;
+    float recoil_yaw_offset_ = 0.0f;
+    float recoil_pitch_offset_ = 0.0f;
+    bool clamp_to_range_bay_ = false;
     int cut_index_ = 0;
     MotionTelemetry4D last_motion_4d_{};
 };

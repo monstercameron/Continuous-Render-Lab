@@ -82,11 +82,11 @@ int print_help() {
     std::cout
         << "{\"ok\":true,\"schema_version\":2,\"app\":\"continuous_render_cli\",\"version\":\""
         << CONTINUOUS_RENDER_VERSION
-        << "\",\"commands\":[\"help\",\"version\",\"capabilities\",\"start\",\"instances\",\"status\",\"trace\",\"set\",\"toggle\",\"calibrate\",\"resize\",\"pause\",\"resume\",\"reset\",\"step\",\"capture\",\"stop\"],"
-        << "\"set_keys\":{\"scenario\":[\"slow_object\",\"full_motion_4d\",\"pan_right\",\"pan_left\",\"tilt_up\",\"tilt_down\",\"forward_foe\",\"dynamic_light\",\"manual\"],"
+        << "\",\"commands\":[\"help\",\"version\",\"capabilities\",\"start\",\"instances\",\"status\",\"trace\",\"set\",\"toggle\",\"calibrate\",\"resize\",\"pause\",\"resume\",\"reset\",\"step\",\"capture\",\"fire\",\"reload\",\"ads\",\"lua_reload\",\"stop\"],"
+        << "\"set_keys\":{\"scene\":[\"range\",\"corridor\"],\"scenario\":[\"slow_object\",\"full_motion_4d\",\"pan_right\",\"pan_left\",\"tilt_up\",\"tilt_down\",\"forward_foe\",\"dynamic_light\",\"manual\"],"
         << "\"view\":[\"tiles_4d\",\"final\",\"priority_4d\",\"dims_split\"],"
-        << "\"tile_shape\":[\"16x16\",\"8x8\",\"32x32\",\"4x16\",\"16x4\",\"8x16\",\"16x8\"],"
-        << "\"tile_budget\":\"1..100\",\"coarse_blur\":[\"on\",\"off\"],\"leading_edge\":[\"on\",\"off\"],\"cache_reuse\":[\"on\",\"off\"],\"tile_grid\":[\"on\",\"off\"],\"pbr\":[\"on\",\"off\"],\"light_inval\":[\"on\",\"off\"],"
+        << "\"tile_shape\":[\"16x16\",\"8x8\",\"32x32\",\"4x16\",\"16x4\",\"8x16\",\"16x8\",\"16x16h\"],"
+        << "\"tile_budget\":\"1..100\",\"coarse_blur\":[\"on\",\"off\"],\"leading_edge\":[\"on\",\"off\"],\"cache_reuse\":[\"on\",\"off\"],\"tile_grid\":[\"on\",\"off\"],\"pbr\":[\"on\",\"off\"],\"light_inval\":[\"on\",\"off\"],\"decoupled_light\":[\"on\",\"off\"],\"anchor_reproj\":[\"on\",\"off\"],\"async_present\":[\"on\",\"off\"],\"governor\":[\"on\",\"off\"],"
         << "\"load_pct\":\"0..300\",\"load_kind\":[\"alu\",\"ray_bw\"],"
         << "\"stress\":\"0..64\",\"overlay\":[\"on\",\"off\"],\"vsync\":[\"on\",\"off\"],"
         << "\"pacer\":[\"deadline\",\"vsync_only\",\"unlocked\"],\"target_fps\":\"0..500\",\"fixed_dt_us\":\"0..100000\"}}\n";
@@ -196,6 +196,7 @@ int command_status(std::uint32_t pid) {
         << ",\"present_count\":" << std::atomic_ref<const std::int32_t>(s->present_count).load(std::memory_order_acquire)
         << ",\"nominal_refresh_hz\":" << std::atomic_ref<const std::int32_t>(s->nominal_refresh_hz).load(std::memory_order_acquire)
         << ",\"smoothed_present_interval_us\":" << smoothed_us
+        << ",\"scene\":\"" << continuous_render_lab::scene_mode_name(static_cast<continuous_render_lab::SceneMode>(std::atomic_ref<const std::int32_t>(s->scene_mode).load(std::memory_order_acquire))) << "\""
         << ",\"scenario\":\"" << continuous_render_lab::scenario_name(static_cast<continuous_render_lab::DemoScenario>(std::atomic_ref<const std::int32_t>(s->scenario).load(std::memory_order_acquire))) << "\""
         << ",\"view\":\"" << continuous_render_lab::diagnostic_view_name(static_cast<continuous_render_lab::DiagnosticView>(std::atomic_ref<const std::int32_t>(s->diagnostic_view).load(std::memory_order_acquire))) << "\""
         << ",\"tile_shape\":\"" << continuous_render_lab::tile_shape_name(static_cast<continuous_render_lab::TileShape>(std::atomic_ref<const std::int32_t>(s->tile_shape).load(std::memory_order_acquire))) << "\""
@@ -245,6 +246,20 @@ int command_status(std::uint32_t pid) {
         << ",\"shaded_pixels\":" << shaded_px
         << ",\"invalidation_amp\":" << (dirty_px > 0u ? (static_cast<double>(shaded_px) / static_cast<double>(dirty_px)) : 1.0)
         << ",\"mean_cache_age\":" << (std::atomic_ref<const std::uint32_t>(s->last_mean_cache_age_x100).load(std::memory_order_acquire) * 0.01)
+        << "},\"tactical_range\":{\"ammo\":" << std::atomic_ref<const std::int32_t>(s->range_ammo).load(std::memory_order_acquire)
+        << ",\"reserve\":" << std::atomic_ref<const std::int32_t>(s->range_reserve).load(std::memory_order_acquire)
+        << ",\"shots\":" << std::atomic_ref<const std::int32_t>(s->range_shots).load(std::memory_order_acquire)
+        << ",\"hits\":" << std::atomic_ref<const std::int32_t>(s->range_hits).load(std::memory_order_acquire)
+        << ",\"headshots\":" << std::atomic_ref<const std::int32_t>(s->range_headshots).load(std::memory_order_acquire)
+        << ",\"score\":" << std::atomic_ref<const std::int32_t>(s->range_score).load(std::memory_order_acquire)
+        << ",\"targets_up\":" << std::atomic_ref<const std::int32_t>(s->range_targets_up).load(std::memory_order_acquire)
+        << ",\"ecs_entities\":" << std::atomic_ref<const std::uint32_t>(s->ecs_entity_count).load(std::memory_order_acquire)
+        << ",\"ecs_renderables\":" << std::atomic_ref<const std::uint32_t>(s->ecs_renderable_count).load(std::memory_order_acquire)
+        << ",\"ecs_physics_bodies\":" << std::atomic_ref<const std::uint32_t>(s->ecs_physics_body_count).load(std::memory_order_acquire)
+        << ",\"lua_loaded_scripts\":" << std::atomic_ref<const std::uint32_t>(s->lua_loaded_scripts).load(std::memory_order_acquire)
+        << ",\"lua_reloads\":" << std::atomic_ref<const std::uint32_t>(s->lua_reload_count).load(std::memory_order_acquire)
+        << ",\"lua_errors\":" << std::atomic_ref<const std::uint32_t>(s->lua_error_count).load(std::memory_order_acquire)
+        << ",\"hero_pistol_gltf_loaded\":" << (std::atomic_ref<const std::int32_t>(s->hero_pistol_gltf_loaded).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << "}}\n";
     return 0;
 }
@@ -307,7 +322,12 @@ bool send_control(std::uint32_t pid, continuous_render_lab::ControlCommand cmd, 
 int command_set(std::uint32_t pid, std::string_view key, std::string_view value) {
     continuous_render_lab::ControlCommand cmd{};
     std::int32_t encoded = 0;
-    if (key == "scenario") {
+    if (key == "scene") {
+        cmd = continuous_render_lab::ControlCommand::set_scene_mode;
+        if (value == "range" || value == "tactical_range") encoded = 0;
+        else if (value == "corridor" || value == "sdf_corridor") encoded = 1;
+        else { std::cout << "{\"ok\":false,\"error\":\"invalid scene\"}\n"; return 1; }
+    } else if (key == "scenario") {
         cmd = continuous_render_lab::ControlCommand::set_scenario;
         if (value == "slow_object") encoded = 0;
         else if (value == "full_motion_4d") encoded = 1;
@@ -500,6 +520,40 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::cout << "{\"ok\":true,\"action\":\"cut\"}\n";
+        return 0;
+    }
+    if (command == "fire") {
+        if (!send_control(pid, continuous_render_lab::ControlCommand::range_fire, 1)) {
+            std::cout << "{\"ok\":false,\"error\":\"instance not found\"}\n";
+            return 1;
+        }
+        std::cout << "{\"ok\":true,\"action\":\"fire\"}\n";
+        return 0;
+    }
+    if (command == "reload") {
+        if (!send_control(pid, continuous_render_lab::ControlCommand::range_reload, 1)) {
+            std::cout << "{\"ok\":false,\"error\":\"instance not found\"}\n";
+            return 1;
+        }
+        std::cout << "{\"ok\":true,\"action\":\"reload\"}\n";
+        return 0;
+    }
+    if (command == "ads") {
+        const std::string_view v = argc >= 4 ? std::string_view(argv[3]) : std::string_view("on");
+        const int on = (v == "on" || v == "1" || v == "true") ? 1 : 0;
+        if (!send_control(pid, continuous_render_lab::ControlCommand::range_ads, on)) {
+            std::cout << "{\"ok\":false,\"error\":\"instance not found\"}\n";
+            return 1;
+        }
+        std::cout << "{\"ok\":true,\"action\":\"ads\",\"enabled\":" << (on ? "true" : "false") << "}\n";
+        return 0;
+    }
+    if (command == "lua_reload") {
+        if (!send_control(pid, continuous_render_lab::ControlCommand::reload_lua, 1)) {
+            std::cout << "{\"ok\":false,\"error\":\"instance not found\"}\n";
+            return 1;
+        }
+        std::cout << "{\"ok\":true,\"action\":\"lua_reload\"}\n";
         return 0;
     }
     if (command == "stop") {

@@ -49,6 +49,16 @@ enum class ControlCommand : WPARAM {
     set_decoupled_light = 29,
     set_async_present = 30,
     set_anchor_reproj = 31,
+    set_scene_mode = 32,
+    range_fire = 33,
+    range_reload = 34,
+    range_ads = 35,
+    reload_lua = 36,
+};
+
+enum class SceneMode : std::int32_t {
+    tactical_range = 0,
+    sdf_corridor = 1,
 };
 
 enum class LoadKind : std::int32_t {
@@ -177,6 +187,14 @@ inline constexpr const char* pacer_mode_name(PacerMode mode) {
     }
 }
 
+inline constexpr const char* scene_mode_name(SceneMode mode) {
+    switch (mode) {
+        case SceneMode::sdf_corridor: return "corridor";
+        case SceneMode::tactical_range:
+        default: return "range";
+    }
+}
+
 struct RuntimeEvent {
     std::uint64_t seqlock_version;
     std::int32_t sequence;
@@ -240,6 +258,21 @@ struct RuntimeState {
     std::int32_t light_inval_enabled;
     std::int32_t decoupled_light_enabled;
     std::int32_t anchor_reproj_enabled;
+    std::int32_t scene_mode;
+    std::int32_t range_ammo;
+    std::int32_t range_reserve;
+    std::int32_t range_shots;
+    std::int32_t range_hits;
+    std::int32_t range_headshots;
+    std::int32_t range_score;
+    std::int32_t range_targets_up;
+    std::uint32_t ecs_entity_count;
+    std::uint32_t ecs_renderable_count;
+    std::uint32_t ecs_physics_body_count;
+    std::uint32_t lua_loaded_scripts;
+    std::uint32_t lua_reload_count;
+    std::uint32_t lua_error_count;
+    std::int32_t hero_pistol_gltf_loaded;
     std::int32_t async_present_enabled;
     std::int64_t async_paint_count;
     std::int64_t async_reused_presents;
