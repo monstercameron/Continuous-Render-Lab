@@ -194,13 +194,13 @@ float2 eval_dust2_pom_uv(
     float3 geo_n) {
     float3 to_cam = cam_pos - world_pos;
     float dist = length(to_cam);
-    if (dist > 24.0 || dist < 0.15) {
+    if (dist > 16.0 || dist < 0.20) {
         return uv;
     }
-    float fade = 1.0 - smoothstep(10.0, 24.0, dist);
+    float fade = 1.0 - smoothstep(7.0, 16.0, dist);
     float3 v_dir = to_cam / dist;
     float vz = dot(v_dir, geo_n);
-    if (vz <= 0.18) {
+    if (vz <= 0.30) {
         return uv;
     }
     float alpha0 = dust2_albedo_array.SampleLevel(pbr_aniso_sampler, float3(uv, d2_slice), 0.0).a;
@@ -208,7 +208,7 @@ float2 eval_dust2_pom_uv(
         return uv;
     }
     float2 v_ts = float2(dot(v_dir, geo_t), dot(v_dir, geo_b));
-    float2 p_step = (v_ts / max(vz, 0.35)) * (0.018 * fade * 0.25);
+    float2 p_step = (v_ts / max(vz, 0.45)) * (0.0055 * fade * 0.25);
     float layer_d = 0.25;
     float cur_layer = 0.0;
     float2 cur_uv = uv;

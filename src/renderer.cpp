@@ -3394,10 +3394,10 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     present_cb.viewport_and_flags[2] = static_cast<float>(
         config.tile_grid_enabled ? static_cast<std::int32_t>(config.diagnostic_view) : static_cast<std::int32_t>(DiagnosticView::final_color));
     present_cb.viewport_and_flags[3] = config.overlay_enabled ? 1.0f : 0.0f;
-    present_cb.motion_arrow_params[0] = config.snapshot.motion_4d.lead_dir_x;
-    present_cb.motion_arrow_params[1] = config.snapshot.motion_4d.lead_dir_y;
-    present_cb.motion_arrow_params[2] = config.snapshot.motion_4d.motion_speed;
-    present_cb.motion_arrow_params[3] = config.snapshot.motion_4d.forward_foe_weight;
+    present_cb.motion_arrow_params[0] = config.snapshot.motion_4d.blur_dir_x;
+    present_cb.motion_arrow_params[1] = config.snapshot.motion_4d.blur_dir_y;
+    present_cb.motion_arrow_params[2] = config.snapshot.motion_4d.blur_speed;
+    present_cb.motion_arrow_params[3] = config.snapshot.motion_4d.blur_foe_weight;
     present_cb.tile_grid_params[0] = tile_dims.width;
     present_cb.tile_grid_params[1] = tile_dims.height;
     present_cb.tile_grid_params[2] = tiles_x;

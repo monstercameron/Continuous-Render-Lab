@@ -44,6 +44,10 @@ struct MotionTelemetry4D {
     float forward_foe_weight;
     float angular_speed_deg_s;
     std::int32_t active_direction_index;
+    float blur_dir_x;
+    float blur_dir_y;
+    float blur_speed;
+    float blur_foe_weight;
 };
 
 struct SceneSnapshot {
@@ -462,8 +466,46 @@ public:
                 ? std::clamp(speed_delta * 45.0f, 0.0f, 1.0f)
                 : 0.0f;
             previous_speed_ = previous_speed_ * 0.75f + motion.motion_speed * 0.25f;
+
+            // Temporally smoothed display-blur telemetry (fast attack, smooth ~110ms release)
+            // so peripheral motion blur glides smoothly while deferred tiles resolve underneath.
+            const float dt_f = static_cast<float>(std::clamp(last_dt_seconds_, 0.0005, 0.05));
+            const float spd_tau = (motion.motion_speed > smoothed_blur_speed_) ? 0.038f : 0.115f;
+            const float spd_alpha = 1.0f - std::exp(-dt_f / spd_tau);
+            smoothed_blur_speed_ += (motion.motion_speed - smoothed_blur_speed_) * spd_alpha;
+            if (smoothed_blur_speed_ < 0.004f) {
+                smoothed_blur_speed_ = 0.0f;
+            }
+
+            const float dir_alpha = 1.0f - std::exp(-dt_f / 0.050f);
+            if (lead_mag > 0.03f) {
+                if (smoothed_blur_dir_x_ == 0.0f && smoothed_blur_dir_y_ == 0.0f) {
+                    smoothed_blur_dir_x_ = motion.lead_dir_x;
+                    smoothed_blur_dir_y_ = motion.lead_dir_y;
+                } else {
+                    smoothed_blur_dir_x_ += (motion.lead_dir_x - smoothed_blur_dir_x_) * dir_alpha;
+                    smoothed_blur_dir_y_ += (motion.lead_dir_y - smoothed_blur_dir_y_) * dir_alpha;
+                    const float dm = std::sqrt(smoothed_blur_dir_x_ * smoothed_blur_dir_x_ + smoothed_blur_dir_y_ * smoothed_blur_dir_y_);
+                    if (dm > 1e-4f) {
+                        smoothed_blur_dir_x_ /= dm;
+                        smoothed_blur_dir_y_ /= dm;
+                    }
+                }
+            }
+            const float foe_alpha = 1.0f - std::exp(-dt_f / 0.075f);
+            if (motion.motion_speed > 0.03f) {
+                smoothed_blur_foe_ += (motion.forward_foe_weight - smoothed_blur_foe_) * foe_alpha;
+            }
+            motion.blur_dir_x = smoothed_blur_dir_x_;
+            motion.blur_dir_y = smoothed_blur_dir_y_;
+            motion.blur_speed = smoothed_blur_speed_;
+            motion.blur_foe_weight = smoothed_blur_foe_;
         } else {
             previous_speed_ = 0.0f;
+            smoothed_blur_speed_ = 0.0f;
+            smoothed_blur_dir_x_ = 0.0f;
+            smoothed_blur_dir_y_ = 0.0f;
+            smoothed_blur_foe_ = 0.0f;
         }
 
         previous_camera_ = current_camera;
@@ -534,6 +576,10 @@ private:
     float previous_yaw_ = 0.0f;
     float previous_pitch_ = 0.0f;
     float previous_speed_ = 0.0f;
+    float smoothed_blur_speed_ = 0.0f;
+    float smoothed_blur_dir_x_ = 0.0f;
+    float smoothed_blur_dir_y_ = 0.0f;
+    float smoothed_blur_foe_ = 0.0f;
     bool has_previous_ = false;
     Float3 manual_position_{0.0f, 1.50f, 1.8f};
     float manual_yaw_ = 0.0f;

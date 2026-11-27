@@ -207,8 +207,8 @@ std::int32_t build_octree_recursive(
         auto& n = nodes[static_cast<std::size_t>(node_idx)];
         n.is_leaf = true;
         n.lods[0] = build_quantized_lod_indices(vertices, tris, tri_ids, 0.0f, lod0_indices);
-        n.lods[1] = build_quantized_lod_indices(vertices, tris, tri_ids, 0.55f, lod12_indices);
-        n.lods[2] = build_quantized_lod_indices(vertices, tris, tri_ids, 1.35f, lod12_indices);
+        n.lods[1] = build_quantized_lod_indices(vertices, tris, tri_ids, 0.24f, lod12_indices);
+        n.lods[2] = build_quantized_lod_indices(vertices, tris, tri_ids, 0.65f, lod12_indices);
         leaf_tri_lists[static_cast<std::size_t>(node_idx)] = tri_ids;
         ++leaf_count;
         return node_idx;
@@ -231,8 +231,8 @@ std::int32_t build_octree_recursive(
         auto& n = nodes[static_cast<std::size_t>(node_idx)];
         n.is_leaf = true;
         n.lods[0] = build_quantized_lod_indices(vertices, tris, tri_ids, 0.0f, lod0_indices);
-        n.lods[1] = build_quantized_lod_indices(vertices, tris, tri_ids, 0.55f, lod12_indices);
-        n.lods[2] = build_quantized_lod_indices(vertices, tris, tri_ids, 1.35f, lod12_indices);
+        n.lods[1] = build_quantized_lod_indices(vertices, tris, tri_ids, 0.24f, lod12_indices);
+        n.lods[2] = build_quantized_lod_indices(vertices, tris, tri_ids, 0.65f, lod12_indices);
         leaf_tri_lists[static_cast<std::size_t>(node_idx)] = tri_ids;
         ++leaf_count;
         return node_idx;
@@ -1012,9 +1012,9 @@ void select_dust2_octree_draws(
             const float eff_dist = std::max(dist - node.radius, 0.5f);
             const float proj_size = node.radius / (eff_dist * tan_y);
             std::uint32_t lod = 0;
-            if (proj_size < 0.11f) {
+            if (proj_size < 0.035f) {
                 lod = 2;
-            } else if (proj_size < 0.28f) {
+            } else if (proj_size < 0.095f) {
                 lod = 1;
             }
             const Dust2LodSlice& slice = node.lods[lod];

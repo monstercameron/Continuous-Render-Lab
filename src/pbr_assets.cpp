@@ -1532,11 +1532,11 @@ Dust2PbrBundle create_and_upload_dust2_pbr_assets(
                     micro_detail[idx] = m_val;
 
                     Vec3 c = lin_albedo[idx];
-                    const float sharp_boost = local_rel * 0.26f + m_val * 0.18f;
-                    const float delight = (mat_class == 0 || mat_class == 1) ? (std::max(0.0f, 0.22f - lum) * 0.18f) : 0.0f;
-                    c.x = saturate(c.x * (1.0f + sharp_boost) + delight * (c.x + 0.04f));
-                    c.y = saturate(c.y * (1.0f + sharp_boost) + delight * (c.y + 0.03f));
-                    c.z = saturate(c.z * (1.0f + sharp_boost) + delight * (c.z + 0.02f));
+                    const float sharp_boost = std::clamp(local_rel * 0.12f + m_val * 0.08f, -0.15f, 0.18f);
+                    const float delight = (mat_class == 0 || mat_class == 1) ? (std::max(0.0f, 0.20f - lum) * 0.10f) : 0.0f;
+                    c.x = saturate(c.x * (1.0f + sharp_boost) + delight * (c.x + 0.03f));
+                    c.y = saturate(c.y * (1.0f + sharp_boost) + delight * (c.y + 0.02f));
+                    c.z = saturate(c.z * (1.0f + sharp_boost) + delight * (c.z + 0.015f));
                     lin_albedo[idx] = c;
                 }
             }
@@ -1546,8 +1546,8 @@ Dust2PbrBundle create_and_upload_dust2_pbr_assets(
             std::vector<float> rough_map(total_px);
             std::vector<float> metal_map(total_px);
             std::vector<float> coat_map(total_px);
-            const float fine_strength = (mat_class == 1) ? 4.4f : (mat_class == 0) ? 3.8f : (mat_class == 2) ? 3.4f : (mat_class == 3) ? 3.2f : (mat_class == 4) ? 2.4f : 2.6f;
-            const float macro_strength = (mat_class == 1) ? 2.8f : (mat_class == 0) ? 2.2f : (mat_class == 2) ? 1.8f : 1.4f;
+            const float fine_strength = (mat_class == 1) ? 2.1f : (mat_class == 0) ? 1.85f : (mat_class == 2) ? 1.7f : (mat_class == 3) ? 1.6f : (mat_class == 4) ? 1.1f : 1.25f;
+            const float macro_strength = (mat_class == 1) ? 1.15f : (mat_class == 0) ? 0.95f : (mat_class == 2) ? 0.85f : 0.65f;
 
             for (UINT y = 0; y < k_d2_size; ++y) {
                 const UINT ym = (y + k_d2_size - 1U) & (k_d2_size - 1U);

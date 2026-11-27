@@ -277,6 +277,7 @@ float3 range_guarded_bilinear_prev(
     float2 p = prev_pos - 0.5;
     int2 c0 = int2(floor(p));
     float2 f = saturate(p - float2(c0));
+    f = f * f * (3.0 - 2.0 * f);
     float4 bw = float4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
     float3 acc = float3(0.0, 0.0, 0.0);
     float w_sum = 0.0;
@@ -528,7 +529,8 @@ void range_feeder_score_main(
                 pixel_anchor_slot = is_dynamic_inst ? 0u : prev_anchor_slot;
                 pixel_has_anchor = is_dynamic_inst ? false : prev_has_anchor;
 
-                if (anchor_reproj_enabled && !is_dynamic_inst && prev_has_anchor && resampled) {
+                bool resolving_from_anchor = (!is_dynamic_inst && prev_has_anchor && prev_blur > 0u && prev_blur <= 64u);
+                if (anchor_reproj_enabled && !is_dynamic_inst && prev_has_anchor && (resampled || resolving_from_anchor)) {
                     AnchorPoseGpu apose = anchor_pose_buffer[prev_anchor_slot];
                     uint a_gen = asuint(apose.fwd_gen.w);
                     bool time_mode = (anchor_ctrl.w != 0u);
@@ -637,19 +639,36 @@ void range_feeder_score_main(
                 }
 
                 pixel_age = min(prev_age + 1u, 254u);
-                uint added_debt = (resampled && !used_anchor_1hop && !pixel_moving) ? max(16u, min(96u, (uint)(length(mv_px) * 12.0))) : 0u;
-                if (apply_velocity_blur && !is_viewmodel) {
-                    added_debt = max(added_debt, 64u);
+                bool still_resolving_free = false;
+                if (used_anchor_1hop && resolving_from_anchor && !apply_velocity_blur) {
+                    float3 prev_disp_col = prev_color_texture.Load(int3(prev_coord, 0)).rgb;
+                    if (prev_blur > 32u) {
+                        cached_color = lerp(prev_disp_col, cached_color, 0.45);
+                        pixel_blur_debt = 32u;
+                        still_resolving_free = true;
+                    } else if (prev_blur > 16u) {
+                        cached_color = lerp(prev_disp_col, cached_color, 0.68);
+                        pixel_blur_debt = 16u;
+                        still_resolving_free = true;
+                    } else {
+                        pixel_blur_debt = 0u;
+                        still_resolving_free = true;
+                    }
+                } else {
+                    uint added_debt = (resampled && !used_anchor_1hop && !pixel_moving) ? max(16u, min(96u, (uint)(length(mv_px) * 12.0))) : 0u;
+                    if (apply_velocity_blur && !is_viewmodel) {
+                        added_debt = max(added_debt, 64u);
+                    }
+                    pixel_blur_debt = (used_anchor_1hop || pixel_moving)
+                        ? max(prev_blur, (apply_velocity_blur && !is_viewmodel) ? 64u : 0u)
+                        : min(prev_blur + added_debt, 255u);
                 }
-                pixel_blur_debt = (used_anchor_1hop || pixel_moving)
-                    ? max(prev_blur, (apply_velocity_blur && !is_viewmodel) ? 64u : 0u)
-                    : min(prev_blur + added_debt, 255u);
-                if (pixel_blur_debt > 0u) {
+                if (pixel_blur_debt > 0u && !still_resolving_free) {
                     local_softened += 1u;
                     local_max_blur = max(local_max_blur, pixel_blur_debt);
                 }
-                bool center_or_lead_soft = (in_center_core || on_leading_edge) && (pixel_blur_debt >= 40u);
-                if (pixel_moving || pixel_light_dirty || center_or_lead_soft || (!full_camera_moving && pixel_blur_debt > 0u)) {
+                bool center_or_lead_soft = (in_center_core || on_leading_edge) && (pixel_blur_debt >= 40u) && !still_resolving_free;
+                if (pixel_moving || pixel_light_dirty || center_or_lead_soft || (!full_camera_moving && pixel_blur_debt > 0u && !still_resolving_free)) {
                     cache_hit = false;
                 } else {
                     cache_hit = true;
@@ -707,19 +726,19 @@ void range_feeder_score_main(
             float rough_fb = 0.65;
             if (v0.material_id >= 16u) {
                 float d2_slice = clamp((float)(v0.material_id - 16u), 0.0, 99.0);
-                base_alb = dust2_albedo_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, d2_slice), 1.5).rgb;
-                float4 orm = dust2_orm_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, d2_slice), 1.5);
+                base_alb = dust2_albedo_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, d2_slice), 0.75).rgb;
+                float4 orm = dust2_orm_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, d2_slice), 0.75);
                 rough_fb = clamp(orm.g, 0.08, 0.95);
                 metallic_fb = saturate(orm.b);
             } else if (v0.material_id == 12u) {
-                base_alb = pbr_hero_albedo.SampleLevel(pbr_aniso_sampler, uv_fb, 1.5).rgb;
-                float4 orm = pbr_hero_orm.SampleLevel(pbr_aniso_sampler, uv_fb, 1.5);
+                base_alb = pbr_hero_albedo.SampleLevel(pbr_aniso_sampler, uv_fb, 0.75).rgb;
+                float4 orm = pbr_hero_orm.SampleLevel(pbr_aniso_sampler, uv_fb, 0.75);
                 rough_fb = clamp(orm.g, 0.08, 0.95);
                 metallic_fb = saturate(orm.b);
             } else {
                 float slice = clamp((float)v0.material_id, 0.0, 11.0);
-                base_alb = pbr_albedo_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, slice), 1.5).rgb;
-                float4 orm = pbr_orm_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, slice), 1.5);
+                base_alb = pbr_albedo_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, slice), 0.75).rgb;
+                float4 orm = pbr_orm_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, slice), 0.75);
                 rough_fb = clamp(orm.g, 0.08, 0.95);
                 metallic_fb = saturate(orm.b);
             }
@@ -727,9 +746,22 @@ void range_feeder_score_main(
             float3 view_v = normalize(cam_pos - world_position);
             float3 refl_v = reflect(-view_v, wn);
             float3 env_fb = pbr_env_cubemap.SampleLevel(linear_clamp_sampler, refl_v, rough_fb * 4.0).rgb;
-            float hemi = 0.24 + 0.56 * saturate(wn.y * 0.5 + 0.5);
             float3 f0_fb = lerp(float3(0.04, 0.04, 0.04), base_alb, metallic_fb);
-            float3 fb = base_alb * (1.0 - metallic_fb) * hemi + env_fb * f0_fb * (1.15 - rough_fb * 0.65);
+            float3 fb;
+            if (is_dust2_sky) {
+                GpuClusterLight sun_l = cluster_lights_srv[0];
+                float3 sun_dir = normalize(sun_l.dir_cos_outer.xyz);
+                float sun_ndotl = saturate(dot(wn, sun_dir));
+                float3 warm_amb = lerp(float3(0.32, 0.28, 0.23), float3(0.54, 0.52, 0.48), saturate(wn.y * 0.5 + 0.5));
+                fb = base_alb * (1.0 - metallic_fb) * (warm_amb + sun_l.color_atten.rgb * (sun_ndotl * 0.31831))
+                    + env_fb * f0_fb * (0.48 - rough_fb * 0.28);
+                if (!is_viewmodel) {
+                    fb = lerp(fb, float3(0.74, 0.78, 0.84), saturate(cur_z * (1.0 / 220.0)));
+                }
+            } else {
+                float hemi = 0.24 + 0.56 * saturate(wn.y * 0.5 + 0.5);
+                fb = base_alb * (1.0 - metallic_fb) * hemi + env_fb * f0_fb * (1.15 - rough_fb * 0.65);
+            }
             if (v0.emissive_weight > 0.5 || inst.tint_emissive.w > 0.1) {
                 fb += inst.tint_emissive.rgb * max(v0.emissive_weight, inst.tint_emissive.w);
             }
@@ -1263,20 +1295,39 @@ void range_tile_execute_main(
         float muzzle_irrad_exec = light0_pos_radius.w / (1.0 + 0.35 * dot(dm_exec, dm_exec));
         bool pixel_muzzle_lit = (light0_pos_radius.w > 0.02) && (is_viewmodel || muzzle_irrad_exec > 0.03);
         bool store_anchor = anchor_reproj_enabled && (inst_idx == 0u) && !pixel_muzzle_lit;
-        uint packed_v = range_pack_vis(id_tag, 0u, 0u, cur_anchor_slot, store_anchor, pixel_muzzle_lit);
-        out_color_uav[uint2(px, py)] = float4(shaded, 1.0);
+
+        uint pre_vis = out_vis_uav[uint2(px, py)];
+        uint pre_blur = ((pre_vis >> 22u) & 63u) << 2u;
+        uint pre_age_raw = (pre_vis >> 15u) & 127u;
+        float exec_fovea_r = length(float2(p_ndc.x * 0.85, p_ndc.y * 1.05));
+        float2 lead_dir_exec = motion_4d_params.xy;
+        float foe_w_exec = motion_4d_extra.x;
+        bool exec_in_center = (exec_fovea_r <= 0.54);
+        bool exec_on_lead = (motion_4d_params.z > 0.03) && ((foe_w_exec < 0.65 && dot(p_ndc, lead_dir_exec) > 0.22) || (foe_w_exec >= 0.65 && exec_fovea_r <= 0.60));
+        bool has_prev_cache_exec = (policy_flags.x != 0u) && (previous_camera_up_cut.w < 0.5);
+        bool smooth_periph_resolve = has_prev_cache_exec && store_anchor && !exec_in_center && !exec_on_lead && (pre_blur >= 32u || pre_age_raw >= 127u);
+
+        float3 display_shaded = shaded;
+        uint out_blur_debt = 0u;
+        if (smooth_periph_resolve) {
+            float3 prev_disp = out_color_uav[uint2(px, py)].rgb;
+            display_shaded = lerp(prev_disp, shaded, 0.36);
+            out_blur_debt = 48u;
+        }
+        uint packed_v = range_pack_vis(id_tag, 0u, out_blur_debt, cur_anchor_slot, store_anchor, pixel_muzzle_lit);
+        out_color_uav[uint2(px, py)] = float4(display_shaded, 1.0);
         out_vis_uav[uint2(px, py)] = packed_v;
         if (half_res_vrs) {
             if (px + 1u < viewport_width) {
-                out_color_uav[uint2(px + 1u, py)] = float4(shaded, 1.0);
+                out_color_uav[uint2(px + 1u, py)] = float4(display_shaded, 1.0);
                 out_vis_uav[uint2(px + 1u, py)] = packed_v;
             }
             if (py + 1u < viewport_height) {
-                out_color_uav[uint2(px, py + 1u)] = float4(shaded, 1.0);
+                out_color_uav[uint2(px, py + 1u)] = float4(display_shaded, 1.0);
                 out_vis_uav[uint2(px, py + 1u)] = packed_v;
             }
             if (px + 1u < viewport_width && py + 1u < viewport_height) {
-                out_color_uav[uint2(px + 1u, py + 1u)] = float4(shaded, 1.0);
+                out_color_uav[uint2(px + 1u, py + 1u)] = float4(display_shaded, 1.0);
                 out_vis_uav[uint2(px + 1u, py + 1u)] = packed_v;
             }
         }
