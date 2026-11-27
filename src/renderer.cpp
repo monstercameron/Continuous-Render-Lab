@@ -580,6 +580,11 @@ void Renderer::create_pipelines() {
     vis_pso_desc.RTVFormats[2] = DXGI_FORMAT_R16G16_FLOAT;
     vis_pso_desc.SampleDesc.Count = 1;
     check(device_->CreateGraphicsPipelineState(&vis_pso_desc, IID_PPV_ARGS(&range_vis_pipeline_)), "Create range VisBuffer PSO");
+    // de_dust2 exports explicit coplanar back-to-back quads (opposite winding/normals) for rugs,
+    // clotheslines, banners, tapestries, and netting; backface culling eliminates coplanar Z-fighting.
+    vis_pso_desc.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
+    vis_pso_desc.RasterizerState.FrontCounterClockwise = FALSE;
+    check(device_->CreateGraphicsPipelineState(&vis_pso_desc, IID_PPV_ARGS(&dust2_vis_pipeline_)), "Create Dust2 VisBuffer PSO");
 
     D3D12_DESCRIPTOR_RANGE trans_depth_range{};
     trans_depth_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
@@ -2364,7 +2369,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
         ID3D12DescriptorHeap* pbr_heaps[] = {range_pbr_srv_heap_.Get()};
         cmd->SetDescriptorHeaps(1, pbr_heaps);
         cmd->SetGraphicsRootSignature(range_gfx_root_signature_.Get());
-        cmd->SetPipelineState(range_vis_pipeline_.Get());
+        cmd->SetPipelineState(use_dust2 ? dust2_vis_pipeline_.Get() : range_vis_pipeline_.Get());
         cmd->SetGraphicsRootConstantBufferView(0, range_scene_cb_->GetGPUVirtualAddress() + static_cast<std::uint64_t>(write_slot) * 256u);
         cmd->SetGraphicsRootShaderResourceView(
             2,
@@ -2381,6 +2386,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
                 cmd->SetGraphicsRoot32BitConstants(1, 4, meta, 0);
                 cmd->DrawIndexedInstanced(ch.index_count, 1u, ch.index_offset, 0, 0u);
             }
+            cmd->SetPipelineState(range_vis_pipeline_.Get());
             for (std::uint32_t d = 0u; d < rf.draw_count; ++d) {
                 const auto& draw = rf.draws[d];
                 if (draw.viewmodel) continue;

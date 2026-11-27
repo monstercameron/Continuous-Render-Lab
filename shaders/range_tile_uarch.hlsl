@@ -457,7 +457,11 @@ void range_feeder_score_main(
         local_non_sky += 1u;
         uint inst_idx = (vis_raw >> 23u) - 1u;
         bool is_viewmodel = ((vis_raw >> 22u) & 1u) != 0u;
-        uint id_tag = (1u + (inst_idx % 63u)) | (is_viewmodel ? 64u : 0u);
+        uint tri_id_vis = vis_raw & 0x3FFFFFu;
+        uint mat_or_inst = (inst_idx == 0u)
+            ? range_vertices[range_indices[tri_id_vis * 3u]].material_id
+            : inst_idx;
+        uint id_tag = (1u + (mat_or_inst % 63u)) | (is_viewmodel ? 64u : 0u);
         float cur_z = cur_depth_texture.Load(int3(px, py, 0));
         float2 mv = cur_motion_texture.Load(int3(px, py, 0));
         float2 current_uv = (float2((float)px, (float)py) + 0.5) * inv_viewport;
@@ -1218,13 +1222,14 @@ void range_tile_execute_main(
         uint inst_idx = (vis_raw >> 23u) - 1u;
         bool is_viewmodel = ((vis_raw >> 22u) & 1u) != 0u;
         uint tri_id = vis_raw & 0x3FFFFFu;
-        uint id_tag = (1u + (inst_idx % 63u)) | (is_viewmodel ? 64u : 0u);
 
         uint base_i = tri_id * 3u;
         RangeVertexGpu v0 = range_vertices[range_indices[base_i + 0u]];
         RangeVertexGpu v1 = range_vertices[range_indices[base_i + 1u]];
         RangeVertexGpu v2 = range_vertices[range_indices[base_i + 2u]];
         InstanceData inst = range_instances[inst_idx];
+        uint mat_or_inst_exec = (inst_idx == 0u) ? v0.material_id : inst_idx;
+        uint id_tag = (1u + (mat_or_inst_exec % 63u)) | (is_viewmodel ? 64u : 0u);
 
         float3 wp0 = mul(inst.model, float4(v0.position, 1.0)).xyz;
         float3 wp1 = mul(inst.model, float4(v1.position, 1.0)).xyz;

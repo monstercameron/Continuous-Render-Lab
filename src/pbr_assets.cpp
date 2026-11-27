@@ -1299,11 +1299,53 @@ Dust2PbrBundle create_and_upload_dust2_pbr_assets(
                 const float bdr_frac = static_cast<float>(border_black) / static_cast<float>(std::max<std::size_t>(border_total, 1U));
                 if (blk_frac >= 0.12f && bdr_frac >= 0.25f) {
                     has_chroma_cutout = true;
+                    std::vector<std::uint8_t> is_blk_px(src_n, 0U);
+                    std::size_t tot_blk_px = 0;
                     for (std::size_t idx = 0; idx < src_n; ++idx) {
                         const std::uint8_t r8 = pixels[idx * 4U + 0];
                         const std::uint8_t g8 = pixels[idx * 4U + 1];
                         const std::uint8_t b8 = pixels[idx * 4U + 2];
                         if (r8 <= 3U && g8 <= 3U && b8 <= 3U) {
+                            is_blk_px[idx] = 1U;
+                            ++tot_blk_px;
+                        }
+                    }
+                    // 4-connected BFS from image borders so interior dark pixels inside rugs,
+                    // clothes, and banners stay solid opaque while exterior borders (and true
+                    // perforated grates/railings with >= 8% enclosed black area) cut out cleanly.
+                    std::vector<std::uint8_t> ext_blk(src_n, 0U);
+                    std::vector<std::uint32_t> bfs_q;
+                    bfs_q.reserve(tot_blk_px);
+                    auto try_push = [&](int x, int y) {
+                        const std::size_t ii = static_cast<std::size_t>(y) * static_cast<std::size_t>(img_w) + static_cast<std::size_t>(x);
+                        if (is_blk_px[ii] && !ext_blk[ii]) {
+                            ext_blk[ii] = 1U;
+                            bfs_q.push_back(static_cast<std::uint32_t>(ii));
+                        }
+                    };
+                    for (int x = 0; x < img_w; ++x) {
+                        try_push(x, 0);
+                        try_push(x, img_h - 1);
+                    }
+                    for (int y = 0; y < img_h; ++y) {
+                        try_push(0, y);
+                        try_push(img_w - 1, y);
+                    }
+                    for (std::size_t head = 0; head < bfs_q.size(); ++head) {
+                        const std::uint32_t cur = bfs_q[head];
+                        const int cx = static_cast<int>(cur % static_cast<std::uint32_t>(img_w));
+                        const int cy = static_cast<int>(cur / static_cast<std::uint32_t>(img_w));
+                        if (cx > 0) try_push(cx - 1, cy);
+                        if (cx + 1 < img_w) try_push(cx + 1, cy);
+                        if (cy > 0) try_push(cx, cy - 1);
+                        if (cy + 1 < img_h) try_push(cx, cy + 1);
+                    }
+                    const std::size_t ext_blk_count = bfs_q.size();
+                    const float int_blk_frac = static_cast<float>(tot_blk_px - ext_blk_count)
+                        / static_cast<float>(std::max<std::size_t>(src_n, 1U));
+                    const bool keep_interior_holes = (int_blk_frac >= 0.08f);
+                    for (std::size_t idx = 0; idx < src_n; ++idx) {
+                        if (ext_blk[idx] || (keep_interior_holes && is_blk_px[idx])) {
                             src_a[idx] = 0.0f;
                         }
                     }

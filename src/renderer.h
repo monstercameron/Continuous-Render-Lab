@@ -295,6 +295,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12RootSignature> range_gfx_root_signature_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> range_transparent_root_signature_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> range_vis_pipeline_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> dust2_vis_pipeline_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> range_transparent_pipeline_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> range_compute_root_signature_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> range_feeder_pipeline_;
