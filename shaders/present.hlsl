@@ -22,10 +22,40 @@ cbuffer HudConstants : register(b1) {
     float4 hud_graph_samples[128];
 };
 
-Texture2D<float4> scene_color_texture : register(t0);
-Texture2D<uint2> tile_dir_texture : register(t1);
-Texture2D<float> scene_depth_texture : register(t2);
+struct AnchorPoseGpu {
+    float4 pos_rcptany;
+    float4 right_rcptanx;
+    float4 up_time;
+    float4 fwd_gen;
+    float4 meta_extra;
+};
+
+Texture2D<float4> scene_color_slots[3] : register(t0);
+Texture2D<uint2> tile_dir_slots[3] : register(t3);
+Texture2D<float> scene_depth_slots[3] : register(t6);
+Texture2D<uint> tile_pub_dir_texture : register(t9);
+StructuredBuffer<AnchorPoseGpu> anchor_poses : register(t10);
 SamplerState linear_clamp_sampler : register(s0);
+
+float4 sample_color_slot(uint slot, float2 uv) {
+    if (slot == 1u) return scene_color_slots[1].SampleLevel(linear_clamp_sampler, uv, 0);
+    if (slot == 2u) return scene_color_slots[2].SampleLevel(linear_clamp_sampler, uv, 0);
+    return scene_color_slots[0].SampleLevel(linear_clamp_sampler, uv, 0);
+}
+
+float sample_depth_slot(uint slot, float2 uv, float2 viewport_size) {
+    int2 max_px = max(int2(viewport_size) - int2(1, 1), int2(0, 0));
+    int2 px = clamp(int2(uv * viewport_size), int2(0, 0), max_px);
+    if (slot == 1u) return scene_depth_slots[1].Load(int3(px, 0));
+    if (slot == 2u) return scene_depth_slots[2].Load(int3(px, 0));
+    return scene_depth_slots[0].Load(int3(px, 0));
+}
+
+uint2 load_dir_slot(uint slot, uint2 tile_coord) {
+    if (slot == 1u) return tile_dir_slots[1].Load(int3(tile_coord, 0));
+    if (slot == 2u) return tile_dir_slots[2].Load(int3(tile_coord, 0));
+    return tile_dir_slots[0].Load(int3(tile_coord, 0));
+}
 
 struct VertexOutput {
     float4 position : SV_Position;
@@ -227,7 +257,31 @@ float4 pixel_main(VertexOutput input) : SV_Target {
     uint tiles_y = max(tile_grid_params.w, 1u);
 
     uint2 tile_coord = min(uint2((uint)pixel_pos.x / tile_w, (uint)pixel_pos.y / tile_h), uint2(tiles_x - 1u, tiles_y - 1u));
-    uint2 dir_word = tile_dir_texture.Load(int3(tile_coord, 0));
+    bool per_tile_pub_active = visual_flags.z > 0.5;
+    uint active_slot = min((uint)(visual_flags.w + 0.5), 2u);
+    float4 warp_pos_rcptany = pub_cam_pos_rcptany;
+    float4 warp_right_rcptanx = pub_cam_right_rcptanx;
+    float3 warp_up = pub_cam_up_unused.xyz;
+    float3 warp_fwd = pub_cam_fwd_unused.xyz;
+    bool tile_needs_warp = cur_cam_up_warp.w > 0.5;
+
+    if (per_tile_pub_active) {
+        uint pub_word = tile_pub_dir_texture.Load(int3(tile_coord, 0));
+        active_slot = min(pub_word & 3u, 2u);
+        uint pose_slot = (pub_word >> 2u) & 63u;
+        AnchorPoseGpu tp = anchor_poses[pose_slot];
+        if (asuint(tp.fwd_gen.w) > 0u) {
+            warp_pos_rcptany = tp.pos_rcptany;
+            warp_right_rcptanx = tp.right_rcptanx;
+            warp_up = tp.up_time.xyz;
+            warp_fwd = tp.fwd_gen.xyz;
+            float3 dp = abs(cur_cam_pos_tany.xyz - warp_pos_rcptany.xyz);
+            float3 df = abs(cur_cam_fwd_unused.xyz - warp_fwd);
+            tile_needs_warp = (dp.x + dp.y + dp.z + df.x + df.y + df.z) > 1e-5;
+        }
+    }
+
+    uint2 dir_word = load_dir_slot(active_slot, tile_coord);
 
     uint tile_state = dir_word.x & 7u;
     float prio = (float)((dir_word.x >> 6u) & 255u) * (1.0 / 255.0);
@@ -241,36 +295,36 @@ float4 pixel_main(VertexOutput input) : SV_Target {
     float foe_weight = motion_arrow_params.w;
 
     float2 sample_uv = uv;
-    if (cur_cam_up_warp.w > 0.5) {
+    if (tile_needs_warp) {
         float2 ndc_cur = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
         float3 cur_ray = normalize(
             cur_cam_right_tanx.xyz * (ndc_cur.x * cur_cam_right_tanx.w)
             + cur_cam_up_warp.xyz * (ndc_cur.y * cur_cam_pos_tany.w)
             + cur_cam_fwd_unused.xyz);
-        float approx_z = scene_depth_texture.SampleLevel(linear_clamp_sampler, uv, 0);
+        float approx_z = sample_depth_slot(active_slot, uv, viewport_size);
         float3 p_world = cur_cam_pos_tany.xyz + cur_ray * clamp(approx_z, 0.25, 36.0);
-        float3 rel = p_world - pub_cam_pos_rcptany.xyz;
-        float pz = dot(rel, pub_cam_fwd_unused.xyz);
+        float3 rel = p_world - warp_pos_rcptany.xyz;
+        float pz = dot(rel, warp_fwd);
         if (pz > 0.05) {
             float inv_pz = rcp(pz);
             float2 uv1 = saturate(float2(
-                dot(rel, pub_cam_right_rcptanx.xyz) * inv_pz * pub_cam_right_rcptanx.w * 0.5 + 0.5,
-                0.5 - dot(rel, pub_cam_up_unused.xyz) * inv_pz * pub_cam_pos_rcptany.w * 0.5));
-            float refined_z = scene_depth_texture.SampleLevel(linear_clamp_sampler, uv1, 0);
+                dot(rel, warp_right_rcptanx.xyz) * inv_pz * warp_right_rcptanx.w * 0.5 + 0.5,
+                0.5 - dot(rel, warp_up) * inv_pz * warp_pos_rcptany.w * 0.5));
+            float refined_z = sample_depth_slot(active_slot, uv1, viewport_size);
             float3 p_world2 = cur_cam_pos_tany.xyz + cur_ray * clamp(refined_z, 0.25, 36.0);
-            float3 rel2 = p_world2 - pub_cam_pos_rcptany.xyz;
-            float pz2 = dot(rel2, pub_cam_fwd_unused.xyz);
+            float3 rel2 = p_world2 - warp_pos_rcptany.xyz;
+            float pz2 = dot(rel2, warp_fwd);
             if (pz2 > 0.05) {
                 float inv_pz2 = rcp(pz2);
                 sample_uv = saturate(float2(
-                    dot(rel2, pub_cam_right_rcptanx.xyz) * inv_pz2 * pub_cam_right_rcptanx.w * 0.5 + 0.5,
-                    0.5 - dot(rel2, pub_cam_up_unused.xyz) * inv_pz2 * pub_cam_pos_rcptany.w * 0.5));
+                    dot(rel2, warp_right_rcptanx.xyz) * inv_pz2 * warp_right_rcptanx.w * 0.5 + 0.5,
+                    0.5 - dot(rel2, warp_up) * inv_pz2 * warp_pos_rcptany.w * 0.5));
             }
         }
     }
 
     bool blur_enabled = visual_flags.x > 0.5;
-    float3 linear_scene = scene_color_texture.SampleLevel(linear_clamp_sampler, sample_uv, 0).rgb;
+    float3 linear_scene = sample_color_slot(active_slot, sample_uv).rgb;
     if (blur_enabled && motion_speed > 0.10) {
         float2 ndc_px = float2(sample_uv.x * 2.0 - 1.0, 1.0 - sample_uv.y * 2.0);
         float rot_align = dot(ndc_px, lead_dir);
@@ -279,28 +333,40 @@ float4 pixel_main(VertexOutput input) : SV_Target {
         float foe_blur = smoothstep(0.12, 0.55, radial_dist);
         float blur_weight = lerp(rot_blur, foe_blur, foe_weight) * saturate((motion_speed - 0.10) * 1.80);
         if (blur_weight > 0.02) {
-            float center_depth = scene_depth_texture.SampleLevel(linear_clamp_sampler, sample_uv, 0);
-            float2 blur_axis = (foe_weight > 0.5)
-                ? normalize((sample_uv - 0.5) + float2(1e-4, 1e-4))
-                : float2(lead_dir.x, -lead_dir.y);
-            float2 blur_step = blur_axis * (blur_weight * 0.0036);
-            float jitter = frac(52.9829189 * frac(dot(pixel_pos, float2(0.06711056, 0.00583715)))) - 0.5;
-            float3 accum_color = linear_scene;
-            float accum_weight = 1.0;
-            [unroll]
-            for (int tap = -6; tap <= 6; ++tap) {
-                if (tap == 0) continue;
-                float t = (float)tap + jitter * 0.85;
-                float2 tap_uv = saturate(sample_uv + blur_step * t);
-                float tap_depth = scene_depth_texture.SampleLevel(linear_clamp_sampler, tap_uv, 0);
-                float rel_d = abs(tap_depth - center_depth) / max(min(tap_depth, center_depth), 0.35);
-                float depth_w = exp(-rel_d * 10.0);
-                float spatial_w = 1.0 - abs(t) * 0.11;
-                float w = depth_w * max(spatial_w, 0.12);
-                accum_color += scene_color_texture.SampleLevel(linear_clamp_sampler, tap_uv, 0).rgb * w;
-                accum_weight += w;
+            float center_depth = sample_depth_slot(active_slot, sample_uv, viewport_size);
+            if (center_depth > 0.72) {
+                float2 blur_axis = (foe_weight > 0.5)
+                    ? normalize((sample_uv - 0.5) + float2(1e-4, 1e-4))
+                    : float2(lead_dir.x, -lead_dir.y);
+                float2 blur_step = blur_axis * (blur_weight * 0.0036);
+                float z_p = sample_depth_slot(active_slot, saturate(sample_uv + blur_step), viewport_size);
+                float z_m = sample_depth_slot(active_slot, saturate(sample_uv - blur_step), viewport_size);
+                float dz_p = z_p - center_depth;
+                float dz_m = center_depth - z_m;
+                float depth_slope = (abs(dz_p) < abs(dz_m)) ? dz_p : dz_m;
+                float max_slope = max(center_depth * 0.06, 0.08);
+                depth_slope = clamp(depth_slope, -max_slope, max_slope);
+                float jitter = frac(52.9829189 * frac(dot(pixel_pos, float2(0.06711056, 0.00583715)))) - 0.5;
+                float3 accum_color = linear_scene;
+                float accum_weight = 1.0;
+                [unroll]
+                for (int tap = -6; tap <= 6; ++tap) {
+                    if (tap == 0) continue;
+                    float t = (float)tap + jitter * 0.85;
+                    float2 tap_uv = saturate(sample_uv + blur_step * t);
+                    float tap_depth = sample_depth_slot(active_slot, tap_uv, viewport_size);
+                    if (tap_depth <= 0.72) continue;
+                    float expected_d = max(center_depth + depth_slope * t, 0.1);
+                    float rel_d = abs(tap_depth - expected_d) / max(min(tap_depth, expected_d), 0.35);
+                    float depth_w = smoothstep(0.032, 0.006, rel_d);
+                    if (depth_w <= 1e-3) continue;
+                    float spatial_w = 1.0 - abs(t) * 0.11;
+                    float w = depth_w * max(spatial_w, 0.12);
+                    accum_color += sample_color_slot(active_slot, tap_uv).rgb * w;
+                    accum_weight += w;
+                }
+                linear_scene = accum_color / max(accum_weight, 1e-4);
             }
-            linear_scene = accum_color / max(accum_weight, 1e-4);
         }
     }
     float3 output_color = pow(saturate(linear_scene), 1.0 / 2.2);
@@ -349,12 +415,12 @@ float4 pixel_main(VertexOutput input) : SV_Target {
         uint2 quad_tile = min(
             uint2((uint)(quad_uv.x * viewport_size.x) / tile_w, (uint)(quad_uv.y * viewport_size.y) / tile_h),
             uint2(tiles_x - 1u, tiles_y - 1u));
-        uint2 q_word = tile_dir_texture.Load(int3(quad_tile, 0));
+        uint2 q_word = load_dir_slot(active_slot, quad_tile);
         float qe = (float)((q_word.x >> 14u) & 255u) * (1.0 / 255.0);
         float qg = (float)((q_word.x >> 22u) & 255u) * (1.0 / 255.0);
         float ql = (float)(q_word.y & 255u) * (1.0 / 255.0);
         float qt = (float)((q_word.y >> 8u) & 255u) * (1.0 / 255.0);
-        float3 q_scene = pow(saturate(scene_color_texture.SampleLevel(linear_clamp_sampler, quad_uv, 0).rgb), 1.0 / 2.2);
+        float3 q_scene = pow(saturate(sample_color_slot(active_slot, quad_uv).rgb), 1.0 / 2.2);
         float metric = (uv.y < 0.5) ? ((uv.x < 0.5) ? qe : qg) : ((uv.x < 0.5) ? ql : qt);
         output_color = lerp(q_scene * 0.45, heatmap_4d(metric), 0.72);
         if (abs(pixel_pos.x - viewport_size.x * 0.5) < 1.5 || abs(pixel_pos.y - viewport_size.y * 0.5) < 1.5) {

@@ -86,7 +86,7 @@ int print_help() {
         << "\"set_keys\":{\"scene\":[\"range\",\"corridor\"],\"scenario\":[\"slow_object\",\"full_motion_4d\",\"pan_right\",\"pan_left\",\"tilt_up\",\"tilt_down\",\"forward_foe\",\"dynamic_light\",\"manual\"],"
         << "\"view\":[\"tiles_4d\",\"final\",\"priority_4d\",\"dims_split\"],"
         << "\"tile_shape\":[\"16x16\",\"8x8\",\"32x32\",\"4x16\",\"16x4\",\"8x16\",\"16x8\",\"16x16h\"],"
-        << "\"tile_budget\":\"1..100\",\"coarse_blur\":[\"on\",\"off\"],\"leading_edge\":[\"on\",\"off\"],\"cache_reuse\":[\"on\",\"off\"],\"tile_grid\":[\"on\",\"off\"],\"pbr\":[\"on\",\"off\"],\"light_inval\":[\"on\",\"off\"],\"decoupled_light\":[\"on\",\"off\"],\"anchor_reproj\":[\"on\",\"off\"],\"async_present\":[\"on\",\"off\"],\"governor\":[\"on\",\"off\"],"
+        << "\"tile_budget\":\"1..100\",\"coarse_blur\":[\"on\",\"off\"],\"leading_edge\":[\"on\",\"off\"],\"cache_reuse\":[\"on\",\"off\"],\"tile_grid\":[\"on\",\"off\"],\"pbr\":[\"on\",\"off\"],\"light_inval\":[\"on\",\"off\"],\"decoupled_light\":[\"on\",\"off\"],\"anchor_reproj\":[\"on\",\"off\"],\"per_tile_pub\":[\"on\",\"off\"],\"pixel_budget\":[\"on\",\"off\"],\"time_anchor\":[\"on\",\"off\"],\"persistent_sched\":[\"on\",\"off\"],\"async_present\":[\"on\",\"off\"],\"governor\":[\"on\",\"off\"],"
         << "\"load_pct\":\"0..300\",\"load_kind\":[\"alu\",\"ray_bw\"],"
         << "\"stress\":\"0..64\",\"overlay\":[\"on\",\"off\"],\"vsync\":[\"on\",\"off\"],"
         << "\"pacer\":[\"deadline\",\"vsync_only\",\"unlocked\"],\"target_fps\":\"0..500\",\"fixed_dt_us\":\"0..100000\"}}\n";
@@ -209,6 +209,12 @@ int command_status(std::uint32_t pid) {
         << ",\"light_inval\":" << (std::atomic_ref<const std::int32_t>(s->light_inval_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"decoupled_light\":" << (std::atomic_ref<const std::int32_t>(s->decoupled_light_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"anchor_reproj\":" << (std::atomic_ref<const std::int32_t>(s->anchor_reproj_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"per_tile_pub\":" << (std::atomic_ref<const std::int32_t>(s->per_tile_pub_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"pixel_budget\":" << (std::atomic_ref<const std::int32_t>(s->pixel_budget_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"time_anchor\":" << (std::atomic_ref<const std::int32_t>(s->time_anchor_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"persistent_sched\":" << (std::atomic_ref<const std::int32_t>(s->persistent_sched_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"anchor_vram_bytes\":" << std::atomic_ref<const std::uint32_t>(s->anchor_vram_bytes).load(std::memory_order_acquire)
+        << ",\"mid_paint_published_tiles\":" << std::atomic_ref<const std::uint32_t>(s->mid_paint_published_tiles).load(std::memory_order_acquire)
         << ",\"async_scanout\":{\"enabled\":" << (std::atomic_ref<const std::int32_t>(s->async_present_enabled).load(std::memory_order_acquire) != 0 ? "true" : "false")
         << ",\"paint_count\":" << std::atomic_ref<const std::int64_t>(s->async_paint_count).load(std::memory_order_acquire)
         << ",\"reused_presents\":" << std::atomic_ref<const std::int64_t>(s->async_reused_presents).load(std::memory_order_acquire)
@@ -316,7 +322,15 @@ int command_trace(std::uint32_t pid, int limit) {
 bool send_control(std::uint32_t pid, continuous_render_lab::ControlCommand cmd, std::int32_t val) {
     HWND hwnd = find_window_for_pid(pid);
     if (!hwnd) return false;
-    return PostMessageW(hwnd, continuous_render_lab::control_message, static_cast<WPARAM>(cmd), static_cast<LPARAM>(val)) != 0;
+    DWORD_PTR result = 0;
+    return SendMessageTimeoutW(
+        hwnd,
+        continuous_render_lab::control_message,
+        static_cast<WPARAM>(cmd),
+        static_cast<LPARAM>(val),
+        SMTO_ABORTIFHUNG,
+        2000u,
+        &result) != 0;
 }
 
 int command_set(std::uint32_t pid, std::string_view key, std::string_view value) {
@@ -383,6 +397,18 @@ int command_set(std::uint32_t pid, std::string_view key, std::string_view value)
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "anchor_reproj") {
         cmd = continuous_render_lab::ControlCommand::set_anchor_reproj;
+        encoded = (value == "on" || value == "1") ? 1 : 0;
+    } else if (key == "per_tile_pub") {
+        cmd = continuous_render_lab::ControlCommand::set_per_tile_pub;
+        encoded = (value == "on" || value == "1") ? 1 : 0;
+    } else if (key == "pixel_budget") {
+        cmd = continuous_render_lab::ControlCommand::set_pixel_budget;
+        encoded = (value == "on" || value == "1") ? 1 : 0;
+    } else if (key == "time_anchor") {
+        cmd = continuous_render_lab::ControlCommand::set_time_anchor;
+        encoded = (value == "on" || value == "1") ? 1 : 0;
+    } else if (key == "persistent_sched") {
+        cmd = continuous_render_lab::ControlCommand::set_persistent_sched;
         encoded = (value == "on" || value == "1") ? 1 : 0;
     } else if (key == "async_present") {
         cmd = continuous_render_lab::ControlCommand::set_async_present;

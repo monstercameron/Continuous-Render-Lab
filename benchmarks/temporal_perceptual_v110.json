@@ -1,0 +1,112 @@
+{
+  "sequences": {
+    "range_pan_18pct_blur_off": {
+      "frames": 12,
+      "psnr_mean_db": 93.2,
+      "psnr_p5_db": 29.36,
+      "ssim_mean": 0.9904,
+      "ssim_p5": 0.8845,
+      "temporal_tpsnr_mean_db": 92.76,
+      "temporal_flicker_rms": 0.71,
+      "seam_excess_mean": 0.0051,
+      "seam_excess_max": 0.0611
+    },
+    "range_foe_18pct_blur_off": {
+      "frames": 12,
+      "psnr_mean_db": 43.86,
+      "psnr_p5_db": 25.3,
+      "ssim_mean": 0.9852,
+      "ssim_p5": 0.8753,
+      "temporal_tpsnr_mean_db": 92.41,
+      "temporal_flicker_rms": 1.09,
+      "seam_excess_mean": 0.0139,
+      "seam_excess_max": 0.1489
+    },
+    "corridor_pan_18pct_blur_off": {
+      "frames": 12,
+      "psnr_mean_db": 68.32,
+      "psnr_p5_db": 41.63,
+      "ssim_mean": 0.9989,
+      "ssim_p5": 0.9886,
+      "temporal_tpsnr_mean_db": 65.61,
+      "temporal_flicker_rms": 0.3,
+      "seam_excess_mean": 0.0014,
+      "seam_excess_max": 0.0095
+    },
+    "corridor_slow_sphere_18pct": {
+      "frames": 12,
+      "psnr_mean_db": 54.0,
+      "psnr_p5_db": 53.43,
+      "ssim_mean": 0.9997,
+      "ssim_p5": 0.9997,
+      "temporal_tpsnr_mean_db": 69.73,
+      "temporal_flicker_rms": 0.1,
+      "seam_excess_mean": -0.0002,
+      "seam_excess_max": 0.0001
+    }
+  },
+  "recovery_curves": {
+    "range_manual": {
+      "t+1": {
+        "psnr_db": 99.0,
+        "ssim": 1.0
+      },
+      "t+2": {
+        "psnr_db": 99.0,
+        "ssim": 1.0
+      },
+      "t+4": {
+        "psnr_db": 99.0,
+        "ssim": 1.0
+      },
+      "t+6": {
+        "psnr_db": 99.0,
+        "ssim": 1.0
+      },
+      "t+8": {
+        "psnr_db": 99.0,
+        "ssim": 1.0
+      }
+    },
+    "corridor_slow_object": {
+      "t+1": {
+        "psnr_db": 58.8,
+        "ssim": 0.9999
+      },
+      "t+2": {
+        "psnr_db": 55.77,
+        "ssim": 0.9998
+      },
+      "t+4": {
+        "psnr_db": 53.66,
+        "ssim": 0.9997
+      },
+      "t+6": {
+        "psnr_db": 54.11,
+        "ssim": 0.9997
+      },
+      "t+8": {
+        "psnr_db": 54.15,
+        "ssim": 0.9997
+      }
+    }
+  },
+  "motion_blur_contrast": {
+    "range": {
+      "trailing_hf_blur_off": 2.31,
+      "trailing_hf_blur_on": 1.18,
+      "trailing_attenuation_pct": 49.1,
+      "leading_hf_blur_off": 3.75,
+      "leading_hf_blur_on": 3.69,
+      "leading_attenuation_pct": 1.4
+    },
+    "corridor": {
+      "trailing_hf_blur_off": 0.34,
+      "trailing_hf_blur_on": 0.24,
+      "trailing_attenuation_pct": 29.9,
+      "leading_hf_blur_off": 2.16,
+      "leading_hf_blur_on": 2.13,
+      "leading_attenuation_pct": 1.1
+    }
+  }
+}

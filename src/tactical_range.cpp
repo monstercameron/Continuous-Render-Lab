@@ -736,6 +736,8 @@ struct TacticalRangeSimulation::Impl {
 
     void reset_state() {
         events.emit("range.reset");
+        range_time = 0.0f;
+        has_prev_camera_pos = false;
         tracer_timer = 0.0f;
         impact_timer = 0.0f;
         hit_marker_timer = 0.0f;

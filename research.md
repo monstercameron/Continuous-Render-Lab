@@ -201,3 +201,64 @@ The measurements prove that **high refresh rates help continuous rendering only 
 - **Coupled `240 Hz` (`8%` budget, `100%` `ray_bw`)** is already a major efficiency win over conventional rendering (`252.2 ms/s` vs. `1,759.4 ms/s` fullscreen — **`7.0×` less GPU** — with `34.5–35.4 dB` panning PSNR and `54.3 dB` localized-motion PSNR).
 - **Going to `480 Hz` via Dual-Cadence Decoupling (Block 9)** — running `Feeder + Selective Tile Shading` at its SM-saturated, low-amplification sweet spot (**`60–120 Hz`, `16–32%` tiles, `36.6–45.7 dB`**) while running `HIGH`-priority **Async Scanout + Late Camera Warp at `480 Hz`** (`+360` extra warps/sec × `28 µs` ≈ **`+10.1 ms/s`**) — achieves `2.08 ms` `480 Hz` camera responsiveness at **`~243 ms/s` total GPU** (`2.1×` less GPU and `+10–14 dB` sharper than coupled `480 Hz` tile shading, and **`16.8×` less GPU** than impossible `480 Hz` fullscreen!).
 - **Conditions required to unlock true `480 Hz` coupled shading:** (1) rasterized triangle Visibility Buffer (`Feeder < 60 µs`), (2) pixel/sub-tile-budget admission rather than macro-tile-count admission, (3) time-indexed (`ms`) anchor windows or surface-space shading caches, and (4) spatial-temporal work coalescing across SMs to avoid low-tile-count wave tails.
+
+---
+
+## 10. `v1.1.0` Microarchitectural Roadmap & Empirical Validation (Priorities 1–8)
+
+In `v1.1.0`, all eight prioritized architectural upgrades and empirical validation harnesses were implemented across both the **Tactical Range** (Hardware Rasterized Visibility-Buffer 4D µarch) and **SDF Corridor** pipelines, followed by a multi-scenario visual artifact audit and fix pass on **NVIDIA RTX Spark N1X** (`1280×720`, `16×16` & `16x16h` tiles).
+
+### 10.1 Implemented Microarchitectural Upgrades (Priorities 1–6)
+
+1. **Priority 1 — Independent Per-Tile Publication (`per_tile_pub`)**: Added a persistent `80×45` `R32_UINT` per-tile publication directory (`tile_pub_dir_target_`) packing `(slot[2], pose_slot[6], epoch[16])` and a 64-entry `StructuredBuffer<AnchorPoseGpu>` shared with `present.hlsl`. `Feeder` publishes non-queued tiles, `QueueAdmit` publishes evicted tiles, and `Execute` atomically publishes each completed tile (after `DeviceMemoryBarrierWithGroupSync()` + 4-quadrant completion counter) directly into `tile_pub_dir_uav`. `present.hlsl` resolves each tile's own slot and exact camera pose for per-tile late-warp, eliminating frame-level paint completion barriers.
+2. **Priority 2 — Pixel-Budget Admission (`pixel_budget`)**: `Feeder` accumulates exact per-bucket pixel demand (`countbits(sub_mask) * 16` for `16x16h` tiles, `tile_w * tile_h` otherwise) at `tile_indirect_args_uav` byte offsets `128..156`. `QueueAdmit` admits tiles strictly by priority bucket against the pixel budget (`offset 160..188` cursors), allowing sparse `16x16h` tiles to cover `1.6–2.5×` more macro-tiles within the exact same shading pixel budget.
+3. **Priority 3 — Rasterized Visibility Buffer**: Carried forward from `v1.0.0` (`range_vs` + `range_vis_ps` → `range_feeder_score_cs`), running `1.54×–2.16×` faster than SDF ray-marched `Feeder` across `120–480 Hz`.
+4. **Priority 4 — Sparse Authoritative Tile Storage**: Replaced the `16`-slice full-screen anchor `Texture2DArray` triplet (`185,532,416 B` = **`176.94 MiB`**) with a pooled `2048×1024` sparse tile atlas (`8,192` `16×16` slots = `24.0 MiB`) + `80×45×64` `R16_UINT` page table (`450 KiB`) + `64`-entry `AnchorPoseGpu` buffer (`5 KiB`) = **`25,626,624 B` (`24.44 MiB`)** — a **`7.24×` VRAM reduction** while expanding pose history `4×` deeper (`16 → 64`).
+5. **Priority 5 — Time-Based Anchor Lifetimes (`time_anchor`)**: Upgraded `out_vis_uav` anchor slot tags to 6 bits (`0..63`) and replaced the fixed 16-frame expiry with a `0.25 s` wall-clock TTL (`anchor_time_params.y = 0.25`), preserving consistent real-time anchor lifetimes from `60 Hz` through `480 Hz`.
+6. **Priority 6 — Persistent GPU Work Scheduler (`persistent_sched`)**: Added a persistent `192`-threadgroup work-stealing loop (`InterlockedAdd(196, 1)`) splitting each `16×16` tile into `4` independent `8×8` quadrants so low-tile-count dispatches (`<= 256` tiles at `480 Hz`) saturate GPU SMs cleanly.
+
+### 10.2 Visual Artifact Scan & Fixes
+
+A systematic 12-scenario visual and per-tile RMSE audit (`range` & `corridor`, idle/pan/FOE/ADS/rapid-fire/`16x16h`/`480 Hz`/live mid-slice `async_present`) uncovered and resolved four visual artifacts:
+- **Viewmodel Stale Specular Patchwork (`range_tile_uarch.hlsl`)**: Cached moving/viewmodel tiles (`has_moving == true`, `has_uncached == false`) previously fell into Buckets 4–5 behind background refresh during camera pans, freezing old red ceiling reflections onto `16×16` pistol tiles next to fresh cyan reflections. Promoting `(has_moving && g_max_age_in_tile >= 2u)` to **Bucket 1** and `(has_moving)` to **Bucket 2** (plus cold-start trailing-corner repair for `g_uncached_count >= tile_area/2`) eliminated all stale pistol patches and cold-start grey corner tiles even at `480 Hz` / `4%` budget.
+- **Silhouette 1-px Ringing & `16×16` Anchor Border Stepping (`tile_uarch.hlsl`, `range_tile_uarch.hlsl`)**: Expanded Catmull-Rom edge guards from `±1` to full `±2` axial + `±1` diagonal material/ID and depth checks, and replaced point-load edge/border fallbacks with page-table-aware 4-tap depth/ID-guarded bilinear interpolation (`sample_guarded_bilinear_anchor_atlas`, `sample_guarded_bilinear_prev`).
+- **Foreground/Background Motion-Blur Bleed (`present.hlsl`)**: Switched `present.hlsl` depth fetches from linear filtering to exact point loads, excluded foreground viewmodel pixels (`depth <= 0.72`), and upgraded the 13-tap depth-bilateral blur to **min-slope plane-predicted depth rejection** (`expected_d = center_depth + depth_slope * t`, `smoothstep(0.032, 0.006, rel_d)`), cleanly separating objects only `40 cm` apart (`8.8 m` pillar vs. `9.2 m` sphere) while preserving smooth blur on oblique walls and floors.
+
+### 10.3 Measured Benchmarks — Priority 7 (`480 Hz` Dual-Cadence & Ablations)
+
+Measured on **NVIDIA RTX Spark N1X** (`1280×720`, `pan_right` unless noted; full raw JSON in `benchmarks/dual_cadence_480hz_v110.json`):
+
+| Scene & Mode (`480 Hz`, `0%` stress) | Feeder (µs) | Execute (µs) | Total GPU (µs) | Eff. GPU (`ms/s`) | Shaded Tiles/f | `480 Hz` PSNR | Seam Excess |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Range** Fullscreen `100%` | 141.0 | 442.6 | 617.6 | 296.4 | 3,600.0 | Ref | 0.0000 |
+| **Range** Coupled `4%` `v1.0.0` baseline | 266.5 | 38.5 | 338.6 | 162.5 | 144.0 | 23.08 dB | +0.2008 |
+| **Range** Coupled `4%` `16x16h` `v1.1.0` | 291.8 | 41.7 | 365.5 | 175.5 | 357.9 | **25.61 dB** (+2.53) | **+0.0505** (`4.0×` lower) |
+| **Range** Dual-Cadence Async+PerTile (`18%`) | 299.8 | 98.8 | 499.3 | 239.6 (`478.8 Hz`) | 648.0 | — | — |
+| **Corridor** Fullscreen `100%` | 269.3 | 585.7 | 888.1 | 426.3 | 3,600.0 | Ref | 0.0000 |
+| **Corridor** Coupled `4%` `v1.0.0` baseline | 409.3 | 79.1 | 521.7 | 250.4 | 144.0 | 31.91 dB | +0.0393 |
+| **Corridor** Coupled `4%` `16x16h` `v1.1.0` | 450.9 | 84.3 | 571.0 | 274.1 | 226.3 | **34.82 dB** (+2.91) | +0.0544 |
+| **Corridor** Dual-Cadence Async+PerTile (`18%`) | 475.5 | 160.9 | 691.7 | 332.3 (`478.6 Hz`) | 612.7 | — | — |
+
+**Direct Priority 1–6 A/B Ablations (`benchmarks/dual_cadence_480hz_v110.json`):**
+- **Priority 1 (`per_tile_pub`, `220%` `ray_bw` overload, `full_motion_4d`, `35%` budget)**: Range held `119.7 Hz` scanout while lifting `paint_hz` **`42.6 → 60.1 Hz` (`+41.1%`)** with **`1,134`** mid-paint published tiles (`0` when OFF); Corridor held `120.5 Hz` scanout while lifting `paint_hz` **`21.8 → 30.0 Hz` (`+37.6%`)** with **`1,248`** mid-paint published tiles.
+- **Priority 2 (`pixel_budget`, `480 Hz` `16x16h` `4%` Corridor `pan_right`)**: **`31.67 → 34.68 dB` (`+3.01 dB`)**, seam excess **`+0.0529 → +0.0382`**.
+- **Priority 4 (Sparse Anchor Storage)**: **`185,532,416 B → 25,626,624 B`** (**`7.24×` VRAM reduction**).
+- **Priority 5 (`time_anchor`, `480 Hz` `4%` Corridor `pan_right`)**: **`31.39 → 31.57 dB`**, seam excess **`+0.0404 → +0.0360`**.
+- **Priority 6 (`persistent_sched`, `8×8` quadrant work-stealing)**: At low tile counts (`4% = 144` tiles), cut `Execute` **`83.8 → 53.3 µs` (`1.57×` faster, `-36.4%`)** on Corridor and **`36.9 → 33.1 µs` (`-10.3%`)** on Range. At `18%` (`648` tiles) where SMs are already saturated, Execute is parity on Range (`104.4 → 103.6 µs`) and `+9.1 µs` on Corridor (`150.8 → 159.9 µs`) due to work-stealing/completion atomics — confirming quadrant work-stealing is specifically advantageous in the low-tile-count high-refresh regime.
+
+### 10.4 Measured Benchmarks — Priority 8 (Temporal Perceptual Quality Harness)
+
+Measured over 12-frame deterministic `120 Hz` sequences (`18%` budget, `blur=off` for fidelity; `blur=on vs off` for contrast attenuation; raw JSON in `benchmarks/temporal_perceptual_v110.json`):
+
+| Sequence (`18%` budget, `120 Hz`) | Spatial PSNR (mean / P5) | SSIM (mean / P5) | Temporal `tPSNR` / Flicker RMS | Seam Excess (mean / max) |
+| --- | ---: | ---: | ---: | ---: |
+| `corridor_slow_sphere` | 54.00 / 53.43 dB | 0.9997 / 0.9997 | 69.73 dB / 0.10 | -0.0002 / +0.0001 |
+| `corridor_pan` | 68.32 / 41.63 dB | 0.9989 / 0.9886 | 65.61 dB / 0.30 | +0.0014 / +0.0095 |
+| `range_pan` | 93.20 / 29.36 dB | 0.9904 / 0.8845 | 92.76 dB / 0.71 | +0.0051 / +0.0611 |
+| `range_foe` | 43.86 / 25.30 dB | 0.9852 / 0.8753 | 92.41 dB / 1.09 | +0.0139 / +0.1489 |
+
+*(Note: in paused single-step capture sequences, P5 captures the exact active-motion instant while mean reflects frames where background tiles have already settled; `range_idle` is bit-exact at `99.0 dB` / `max_err = 0`.)*
+
+- **Asymmetric Leading-vs-Trailing Motion-Blur Contrast Attenuation (`coarse_blur=on` vs `off`, `pan_right`)**:
+  - **Tactical Range**: trailing high-frequency contrast attenuated by **`49.1%`** (`2.31 → 1.18`), while the leading edge stays virtually untouched at **`1.4%`** (`3.75 → 3.69`).
+  - **SDF Corridor**: trailing contrast attenuated by **`29.9%`** (`0.34 → 0.24`), while the leading edge stays virtually untouched at **`1.1%`** (`2.16 → 2.13`).

@@ -19,16 +19,23 @@ cbuffer TileUarchConstants : register(b0) {
     float4 light1_pos_radius;
     float4 prev_light1_pos_pbr;
     uint4 anchor_ctrl;
-    uint4 anchor_gen_table[4];
-    float4 anchor_pos_rcptany[16];
-    float4 anchor_right_rcptanx[16];
-    float4 anchor_up_unused[16];
-    float4 anchor_fwd_unused[16];
+    uint4 uarch_v2_flags;
+    float4 anchor_time_params;
 };
 
 cbuffer TileExecSlice : register(b1) {
     uint exec_tile_offset;
     uint exec_use_slice;
+    uint exec_tile_limit;
+    uint exec_flags;
+};
+
+struct AnchorPoseGpu {
+    float4 pos_rcptany;
+    float4 right_rcptanx;
+    float4 up_time;
+    float4 fwd_gen;
+    float4 meta_extra;
 };
 
 Texture2D<float4> prev_color_texture : register(t0);
@@ -39,9 +46,11 @@ Texture2DArray<float4> pbr_albedo_array : register(t4);
 Texture2DArray<float4> pbr_normal_rough_array : register(t5);
 Texture2D<float4> prev_static_base_texture : register(t6);
 Texture2D<float4> prev_static_nrm_texture : register(t7);
-Texture2DArray<float4> anchor_color_array : register(t8);
-Texture2DArray<float> anchor_depth_array : register(t9);
-Texture2DArray<uint> anchor_meta_array : register(t10);
+Texture2D<float4> anchor_pool_color : register(t8);
+Texture2D<float> anchor_pool_depth : register(t9);
+Texture2D<uint> anchor_pool_meta : register(t10);
+Texture2DArray<uint> anchor_page_table : register(t11);
+StructuredBuffer<AnchorPoseGpu> anchor_pose_buffer : register(t12);
 
 RWTexture2D<float4> out_color_uav : register(u0);
 RWTexture2D<float> out_depth_uav : register(u1);
@@ -52,9 +61,11 @@ RWStructuredBuffer<uint> tile_candidate_meta_uav : register(u5);
 RWByteAddressBuffer tile_indirect_args_uav : register(u6);
 RWTexture2D<float4> out_static_base_uav : register(u7);
 RWTexture2D<float4> out_static_nrm_uav : register(u8);
-RWTexture2DArray<float4> anchor_color_uav : register(u9);
-RWTexture2DArray<float> anchor_depth_uav : register(u10);
-RWTexture2DArray<uint> anchor_meta_uav : register(u11);
+RWTexture2D<float4> anchor_pool_color_uav : register(u9);
+RWTexture2D<float> anchor_pool_depth_uav : register(u10);
+RWTexture2D<uint> anchor_pool_meta_uav : register(u11);
+RWTexture2DArray<uint> anchor_page_table_uav : register(u12);
+RWTexture2D<uint> tile_pub_dir_uav : register(u13);
 
 SamplerState linear_clamp_sampler : register(s0);
 SamplerState aniso_wrap_sampler : register(s1);
@@ -72,6 +83,7 @@ groupshared uint g_max_light_urgency;
 groupshared uint g_subtile_dirty_mask;
 groupshared uint g_active_subtiles[16];
 groupshared uint g_active_subtile_count;
+groupshared uint g_work_item_idx;
 
 float box_distance(float3 world_position, float3 half_size) {
     float3 offset = abs(world_position) - half_size;
@@ -655,10 +667,10 @@ float3 sample_catmull_rom_5tap(float2 uv, float2 viewport_size, float2 inv_size)
     return clamp(bicubic, box_min, box_max);
 }
 
-float3 sample_catmull_rom_5tap_anchor(float2 uv, float slice_f, float2 viewport_size, float2 inv_size) {
-    float2 sample_pos = uv * viewport_size;
-    float2 tc1 = floor(sample_pos - 0.5) + 0.5;
-    float2 f = sample_pos - tc1;
+float3 sample_catmull_rom_5tap_anchor_atlas(float2 local_pos, int2 tile_base) {
+    float2 inv_atlas = float2(1.0 / 2048.0, 1.0 / 1024.0);
+    float2 tc1 = floor(local_pos - 0.5) + 0.5;
+    float2 f = local_pos - tc1;
     float2 f2 = f * f;
     float2 f3 = f2 * f;
 
@@ -670,17 +682,17 @@ float3 sample_catmull_rom_5tap_anchor(float2 uv, float slice_f, float2 viewport_
     float2 w12 = w1 + w2;
     float2 offset12 = w2 / max(w12, float2(1e-4, 1e-4));
 
-    float2 uv_min = 0.5 * inv_size;
-    float2 uv_max = 1.0 - uv_min;
-    float2 tc0 = clamp((tc1 - 1.0) * inv_size, uv_min, uv_max);
-    float2 tc3 = clamp((tc1 + 2.0) * inv_size, uv_min, uv_max);
-    float2 tc12 = clamp((tc1 + offset12) * inv_size, uv_min, uv_max);
+    float2 lo = float2(tile_base) + 0.5;
+    float2 hi = float2(tile_base) + 15.5;
+    float2 tc0 = clamp(float2(tile_base) + tc1 - 1.0, lo, hi) * inv_atlas;
+    float2 tc3 = clamp(float2(tile_base) + tc1 + 2.0, lo, hi) * inv_atlas;
+    float2 tc12 = clamp(float2(tile_base) + tc1 + offset12, lo, hi) * inv_atlas;
 
-    float3 s0 = anchor_color_array.SampleLevel(linear_clamp_sampler, float3(tc12.x, tc0.y, slice_f), 0).rgb;
-    float3 s1 = anchor_color_array.SampleLevel(linear_clamp_sampler, float3(tc0.x, tc12.y, slice_f), 0).rgb;
-    float3 s2 = anchor_color_array.SampleLevel(linear_clamp_sampler, float3(tc12.x, tc12.y, slice_f), 0).rgb;
-    float3 s3 = anchor_color_array.SampleLevel(linear_clamp_sampler, float3(tc3.x, tc12.y, slice_f), 0).rgb;
-    float3 s4 = anchor_color_array.SampleLevel(linear_clamp_sampler, float3(tc12.x, tc3.y, slice_f), 0).rgb;
+    float3 s0 = anchor_pool_color.SampleLevel(linear_clamp_sampler, float2(tc12.x, tc0.y), 0).rgb;
+    float3 s1 = anchor_pool_color.SampleLevel(linear_clamp_sampler, float2(tc0.x, tc12.y), 0).rgb;
+    float3 s2 = anchor_pool_color.SampleLevel(linear_clamp_sampler, float2(tc12.x, tc12.y), 0).rgb;
+    float3 s3 = anchor_pool_color.SampleLevel(linear_clamp_sampler, float2(tc3.x, tc12.y), 0).rgb;
+    float3 s4 = anchor_pool_color.SampleLevel(linear_clamp_sampler, float2(tc12.x, tc3.y), 0).rgb;
 
     float wt0 = w12.x * w0.y;
     float wt1 = w0.x * w12.y;
@@ -693,30 +705,91 @@ float3 sample_catmull_rom_5tap_anchor(float2 uv, float slice_f, float2 viewport_
     return clamp(bicubic, box_min, box_max);
 }
 
-uint get_anchor_gen(uint slot) {
-    uint4 pack = anchor_gen_table[slot >> 2u];
-    uint lane = slot & 3u;
-    if (lane == 0u) return pack.x;
-    if (lane == 1u) return pack.y;
-    if (lane == 2u) return pack.z;
-    return pack.w;
+float3 sample_guarded_bilinear_anchor_atlas(
+    float2 a_pos,
+    int2 center_tile,
+    int2 center_tile_base,
+    uint anchor_slot,
+    uint expected_meta,
+    float ref_z,
+    float z_tol,
+    int2 max_vp,
+    float3 fallback_color) {
+    float2 p = a_pos - 0.5;
+    int2 c0 = int2(floor(p));
+    float2 f = saturate(p - float2(c0));
+    float4 bw = float4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    float3 acc = float3(0.0, 0.0, 0.0);
+    float w_sum = 0.0;
+    [unroll]
+    for (int i = 0; i < 4; ++i) {
+        int2 c = clamp(c0 + int2(i & 1, i >> 1), int2(0, 0), max_vp);
+        int2 ct = c >> 4;
+        int2 tb = center_tile_base;
+        bool valid_tile = true;
+        if (ct.x != center_tile.x || ct.y != center_tile.y) {
+            uint pe = anchor_page_table.Load(int4(ct, (int)anchor_slot, 0));
+            if (pe == 0u) {
+                valid_tile = false;
+            } else {
+                uint ps = pe - 1u;
+                tb = int2((int)((ps & 127u) << 4u), (int)((ps >> 7u) << 4u));
+            }
+        }
+        if (valid_tile) {
+            int2 apx = tb + (c & 15);
+            if (anchor_pool_meta.Load(int3(apx, 0)) == expected_meta) {
+                float cz = anchor_pool_depth.Load(int3(apx, 0));
+                if (abs(cz - ref_z) <= z_tol) {
+                    float w = bw[i];
+                    acc += anchor_pool_color.Load(int3(apx, 0)).rgb * w;
+                    w_sum += w;
+                }
+            }
+        }
+    }
+    return (w_sum > 1e-4) ? (acc / w_sum) : fallback_color;
 }
 
-bool project_to_anchor_uv(float3 world_pos, uint slot, out float2 out_uv, out float out_view_z) {
-    float4 pos_ry = anchor_pos_rcptany[slot];
-    float4 right_rx = anchor_right_rcptanx[slot];
-    float3 up_v = anchor_up_unused[slot].xyz;
-    float3 fwd_v = anchor_fwd_unused[slot].xyz;
-    float3 relative = world_pos - pos_ry.xyz;
-    float view_z = dot(relative, fwd_v);
+float3 sample_guarded_bilinear_prev(
+    float2 prev_pos,
+    uint mat_id,
+    float ref_z,
+    float z_tol,
+    int2 max_vp,
+    float3 fallback_color) {
+    float2 p = prev_pos - 0.5;
+    int2 c0 = int2(floor(p));
+    float2 f = saturate(p - float2(c0));
+    float4 bw = float4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    float3 acc = float3(0.0, 0.0, 0.0);
+    float w_sum = 0.0;
+    [unroll]
+    for (int i = 0; i < 4; ++i) {
+        int2 c = clamp(c0 + int2(i & 1, i >> 1), int2(0, 0), max_vp);
+        if ((prev_vis_texture.Load(int3(c, 0)) & 15u) == mat_id) {
+            float cz = prev_depth_texture.Load(int3(c, 0));
+            if (abs(cz - ref_z) <= z_tol) {
+                float w = bw[i];
+                acc += prev_color_texture.Load(int3(c, 0)).rgb * w;
+                w_sum += w;
+            }
+        }
+    }
+    return (w_sum > 1e-4) ? (acc / w_sum) : fallback_color;
+}
+
+bool project_to_anchor_uv(float3 world_pos, AnchorPoseGpu pose, out float2 out_uv, out float out_view_z) {
+    float3 relative = world_pos - pose.pos_rcptany.xyz;
+    float view_z = dot(relative, pose.fwd_gen.xyz);
     out_view_z = view_z;
     if (view_z <= 0.01) {
         out_uv = float2(-1.0, -1.0);
         return false;
     }
     float inv_z = rcp(view_z);
-    float ndc_x = dot(relative, right_rx.xyz) * inv_z * right_rx.w;
-    float ndc_y = dot(relative, up_v) * inv_z * pos_ry.w;
+    float ndc_x = dot(relative, pose.right_rcptanx.xyz) * inv_z * pose.right_rcptanx.w;
+    float ndc_y = dot(relative, pose.up_time.xyz) * inv_z * pose.pos_rcptany.w;
     out_uv = float2(ndc_x * 0.5 + 0.5, 0.5 - ndc_y * 0.5);
     return out_uv.x >= 0.0 && out_uv.x <= 1.0 && out_uv.y >= 0.0 && out_uv.y <= 1.0;
 }
@@ -738,11 +811,12 @@ bool project_to_previous_uv(float3 previous_world_position, out float2 out_uv, o
 
 uint pack_vis(uint material_id, uint age, uint blur_debt, uint key_shadow_tag, uint anchor_slot, bool has_anchor) {
     uint blur_q = min(63u, (blur_debt + 3u) >> 2u);
+    uint age_q = (age >= 255u) ? 127u : min(age, 126u);
     return (material_id & 15u)
-        | ((anchor_slot & 15u) << 4u)
-        | ((min(age, 255u) & 255u) << 8u)
-        | ((blur_q & 63u) << 16u)
-        | ((has_anchor ? 1u : 0u) << 22u)
+        | ((anchor_slot & 63u) << 4u)
+        | ((has_anchor ? 1u : 0u) << 10u)
+        | ((age_q & 127u) << 11u)
+        | ((blur_q & 63u) << 18u)
         | ((min(key_shadow_tag, 255u) & 255u) << 24u);
 }
 
@@ -984,12 +1058,13 @@ void tile_feeder_score_main(
                     float prev_z = prev_depth_texture.Load(int3(prev_coord, 0));
                     uint prev_vis = prev_vis_texture.Load(int3(prev_coord, 0));
                     uint prev_mat = prev_vis & 15u;
-                    uint prev_anchor_slot = (prev_vis >> 4u) & 15u;
-                    uint prev_age = (prev_vis >> 8u) & 255u;
-                    uint prev_blur = ((prev_vis >> 16u) & 63u) << 2u;
-                    bool prev_has_anchor = ((prev_vis >> 22u) & 1u) != 0u;
+                    uint prev_anchor_slot = (prev_vis >> 4u) & 63u;
+                    bool prev_has_anchor = ((prev_vis >> 10u) & 1u) != 0u;
+                    uint prev_age_raw = (prev_vis >> 11u) & 127u;
+                    uint prev_age = (prev_age_raw >= 127u) ? 255u : prev_age_raw;
+                    uint prev_blur = ((prev_vis >> 18u) & 63u) << 2u;
                     uint prev_key_tag = (prev_vis >> 24u) & 255u;
-                    bool prev_authoritative = prev_age < 255u;
+                    bool prev_authoritative = prev_age_raw < 127u;
 
                     float rel_z_err = abs(prev_z - expected_prev_z) / max(expected_prev_z, 0.25);
                     bool depth_match = rel_z_err < (pixel_moving ? 0.065 : 0.035);
@@ -1002,44 +1077,76 @@ void tile_feeder_score_main(
                         pixel_has_anchor = pixel_moving ? false : prev_has_anchor;
 
                         if (anchor_reproj_enabled && !pixel_moving && prev_has_anchor && resampled) {
-                            uint a_gen = get_anchor_gen(prev_anchor_slot);
-                            if (a_gen > 0u && a_gen < cur_anchor_gen && (cur_anchor_gen - a_gen) < 16u) {
+                            AnchorPoseGpu apose = anchor_pose_buffer[prev_anchor_slot];
+                            uint a_gen = asuint(apose.fwd_gen.w);
+                            bool time_mode = (anchor_ctrl.w != 0u);
+                            float age_sec = anchor_time_params.x - apose.up_time.w;
+                            bool gen_alive = (a_gen > 0u && a_gen < cur_anchor_gen) && (time_mode ? (age_sec >= -0.001 && age_sec <= anchor_time_params.y && (cur_anchor_gen - a_gen) < 64u) : ((cur_anchor_gen - a_gen) < 16u));
+                            if (gen_alive) {
                                 float2 anchor_uv;
                                 float expected_az;
-                                if (project_to_anchor_uv(world_position, prev_anchor_slot, anchor_uv, expected_az)) {
+                                if (project_to_anchor_uv(world_position, apose, anchor_uv, expected_az)) {
+                                    float2 a_pos = anchor_uv * viewport_size;
                                     int2 a_coord = clamp(
-                                        int2(anchor_uv * viewport_size),
+                                        int2(a_pos),
                                         int2(0, 0),
                                         int2((int)viewport_width - 1, (int)viewport_height - 1));
-                                    uint a_meta = anchor_meta_array.Load(int4(a_coord, (int)prev_anchor_slot, 0));
-                                    uint expected_meta = (mat_id & 15u) | ((a_gen & 0xFFFFFFFu) << 4u);
-                                    if (a_meta == expected_meta) {
-                                        float a_z = anchor_depth_array.Load(int4(a_coord, (int)prev_anchor_slot, 0));
-                                        float rel_az = abs(a_z - expected_az) / max(expected_az, 0.25);
-                                        float mag_ratio = expected_az / max(linear_view_depth, 0.1);
-                                        if (rel_az < 0.035 && mag_ratio < 1.05 && mag_ratio > 0.92) {
-                                            int max_x = (int)viewport_width - 1;
-                                            int max_y = (int)viewport_height - 1;
-                                            int ax_m1 = max(a_coord.x - 1, 0);
-                                            int ax_p1 = min(a_coord.x + 1, max_x);
-                                            int ay_m1 = max(a_coord.y - 1, 0);
-                                            int ay_p1 = min(a_coord.y + 1, max_y);
-                                            int aslice = (int)prev_anchor_slot;
-                                            bool a_meta_edge = (anchor_meta_array.Load(int4(ax_m1, a_coord.y, aslice, 0)) != expected_meta)
-                                                || (anchor_meta_array.Load(int4(ax_p1, a_coord.y, aslice, 0)) != expected_meta)
-                                                || (anchor_meta_array.Load(int4(a_coord.x, ay_m1, aslice, 0)) != expected_meta)
-                                                || (anchor_meta_array.Load(int4(a_coord.x, ay_p1, aslice, 0)) != expected_meta);
-                                            float az_tol = max(a_z * 0.06, 0.12);
-                                            bool a_z_edge = (abs(anchor_depth_array.Load(int4(ax_m1, a_coord.y, aslice, 0)) - a_z) > az_tol)
-                                                || (abs(anchor_depth_array.Load(int4(ax_p1, a_coord.y, aslice, 0)) - a_z) > az_tol)
-                                                || (abs(anchor_depth_array.Load(int4(a_coord.x, ay_m1, aslice, 0)) - a_z) > az_tol)
-                                                || (abs(anchor_depth_array.Load(int4(a_coord.x, ay_p1, aslice, 0)) - a_z) > az_tol);
-                                            if (a_meta_edge || a_z_edge) {
-                                                cached_color = anchor_color_array.Load(int4(a_coord, aslice, 0)).rgb;
-                                            } else {
-                                                cached_color = sample_catmull_rom_5tap_anchor(anchor_uv, (float)prev_anchor_slot, viewport_size, inv_viewport);
+                                    uint pool_entry = anchor_page_table.Load(int4(a_coord >> 4, (int)prev_anchor_slot, 0));
+                                    if (pool_entry > 0u) {
+                                        uint pool_slot = pool_entry - 1u;
+                                        int2 tile_base = int2((int)((pool_slot & 127u) << 4u), (int)((pool_slot >> 7u) << 4u));
+                                        int2 local_px = a_coord & 15;
+                                        int2 atlas_px = tile_base + local_px;
+                                        uint a_meta = anchor_pool_meta.Load(int3(atlas_px, 0));
+                                        uint expected_meta = (mat_id & 15u) | ((a_gen & 0xFFFFFFFu) << 4u);
+                                        if (a_meta == expected_meta) {
+                                            float a_z = anchor_pool_depth.Load(int3(atlas_px, 0));
+                                            float rel_az = abs(a_z - expected_az) / max(expected_az, 0.25);
+                                            float mag_ratio = expected_az / max(linear_view_depth, 0.1);
+                                            if (rel_az < 0.035 && mag_ratio < 1.05 && mag_ratio > 0.92) {
+                                                float az_tol = max(a_z * 0.05, 0.10);
+                                                int2 max_vp = int2((int)viewport_width - 1, (int)viewport_height - 1);
+                                                bool interior = (local_px.x >= 2 && local_px.x <= 13 && local_px.y >= 2 && local_px.y <= 13);
+                                                if (interior) {
+                                                    bool a_meta_edge = (anchor_pool_meta.Load(int3(atlas_px.x - 2, atlas_px.y, 0)) != expected_meta)
+                                                        || (anchor_pool_meta.Load(int3(atlas_px.x - 1, atlas_px.y, 0)) != expected_meta)
+                                                        || (anchor_pool_meta.Load(int3(atlas_px.x + 1, atlas_px.y, 0)) != expected_meta)
+                                                        || (anchor_pool_meta.Load(int3(atlas_px.x + 2, atlas_px.y, 0)) != expected_meta)
+                                                        || (anchor_pool_meta.Load(int3(atlas_px.x, atlas_px.y - 2, 0)) != expected_meta)
+                                                        || (anchor_pool_meta.Load(int3(atlas_px.x, atlas_px.y - 1, 0)) != expected_meta)
+                                                        || (anchor_pool_meta.Load(int3(atlas_px.x, atlas_px.y + 1, 0)) != expected_meta)
+                                                        || (anchor_pool_meta.Load(int3(atlas_px.x, atlas_px.y + 2, 0)) != expected_meta)
+                                                        || (anchor_pool_meta.Load(int3(atlas_px.x - 1, atlas_px.y - 1, 0)) != expected_meta)
+                                                        || (anchor_pool_meta.Load(int3(atlas_px.x + 1, atlas_px.y - 1, 0)) != expected_meta)
+                                                        || (anchor_pool_meta.Load(int3(atlas_px.x - 1, atlas_px.y + 1, 0)) != expected_meta)
+                                                        || (anchor_pool_meta.Load(int3(atlas_px.x + 1, atlas_px.y + 1, 0)) != expected_meta);
+                                                    bool a_z_edge = (abs(anchor_pool_depth.Load(int3(atlas_px.x - 2, atlas_px.y, 0)) - a_z) > az_tol)
+                                                        || (abs(anchor_pool_depth.Load(int3(atlas_px.x - 1, atlas_px.y, 0)) - a_z) > az_tol)
+                                                        || (abs(anchor_pool_depth.Load(int3(atlas_px.x + 1, atlas_px.y, 0)) - a_z) > az_tol)
+                                                        || (abs(anchor_pool_depth.Load(int3(atlas_px.x + 2, atlas_px.y, 0)) - a_z) > az_tol)
+                                                        || (abs(anchor_pool_depth.Load(int3(atlas_px.x, atlas_px.y - 2, 0)) - a_z) > az_tol)
+                                                        || (abs(anchor_pool_depth.Load(int3(atlas_px.x, atlas_px.y - 1, 0)) - a_z) > az_tol)
+                                                        || (abs(anchor_pool_depth.Load(int3(atlas_px.x, atlas_px.y + 1, 0)) - a_z) > az_tol)
+                                                        || (abs(anchor_pool_depth.Load(int3(atlas_px.x, atlas_px.y + 2, 0)) - a_z) > az_tol)
+                                                        || (abs(anchor_pool_depth.Load(int3(atlas_px.x - 1, atlas_px.y - 1, 0)) - a_z) > az_tol)
+                                                        || (abs(anchor_pool_depth.Load(int3(atlas_px.x + 1, atlas_px.y - 1, 0)) - a_z) > az_tol)
+                                                        || (abs(anchor_pool_depth.Load(int3(atlas_px.x - 1, atlas_px.y + 1, 0)) - a_z) > az_tol)
+                                                        || (abs(anchor_pool_depth.Load(int3(atlas_px.x + 1, atlas_px.y + 1, 0)) - a_z) > az_tol);
+                                                    if (a_meta_edge || a_z_edge) {
+                                                        float3 pt_col = anchor_pool_color.Load(int3(atlas_px, 0)).rgb;
+                                                        cached_color = sample_guarded_bilinear_anchor_atlas(
+                                                            a_pos, a_coord >> 4, tile_base, prev_anchor_slot, expected_meta, a_z, az_tol, max_vp, pt_col);
+                                                    } else {
+                                                        float2 local_f = a_pos - float2((a_coord >> 4) << 4);
+                                                        cached_color = sample_catmull_rom_5tap_anchor_atlas(local_f, tile_base);
+                                                    }
+                                                } else {
+                                                    float3 pt_col = anchor_pool_color.Load(int3(atlas_px, 0)).rgb;
+                                                    cached_color = sample_guarded_bilinear_anchor_atlas(
+                                                        a_pos, a_coord >> 4, tile_base, prev_anchor_slot, expected_meta, a_z, az_tol, max_vp, pt_col);
+                                                }
+                                                used_anchor_1hop = true;
                                             }
-                                            used_anchor_1hop = true;
                                         }
                                     }
                                 }
@@ -1065,14 +1172,28 @@ void tile_feeder_score_main(
                                     || ((prev_vis_texture.Load(int3(prev_coord.x, y_m2, 0)) & 15u) != mat_id)
                                     || ((prev_vis_texture.Load(int3(prev_coord.x, y_m1, 0)) & 15u) != mat_id)
                                     || ((prev_vis_texture.Load(int3(prev_coord.x, y_p1, 0)) & 15u) != mat_id)
-                                    || ((prev_vis_texture.Load(int3(prev_coord.x, y_p2, 0)) & 15u) != mat_id);
-                                float z_tol = max(prev_z * 0.06, 0.12);
-                                bool z_edge = (abs(prev_depth_texture.Load(int3(x_m1, prev_coord.y, 0)) - prev_z) > z_tol)
+                                    || ((prev_vis_texture.Load(int3(prev_coord.x, y_p2, 0)) & 15u) != mat_id)
+                                    || ((prev_vis_texture.Load(int3(x_m1, y_m1, 0)) & 15u) != mat_id)
+                                    || ((prev_vis_texture.Load(int3(x_p1, y_m1, 0)) & 15u) != mat_id)
+                                    || ((prev_vis_texture.Load(int3(x_m1, y_p1, 0)) & 15u) != mat_id)
+                                    || ((prev_vis_texture.Load(int3(x_p1, y_p1, 0)) & 15u) != mat_id);
+                                float z_tol = max(prev_z * 0.05, 0.10);
+                                bool z_edge = (abs(prev_depth_texture.Load(int3(x_m2, prev_coord.y, 0)) - prev_z) > z_tol)
+                                    || (abs(prev_depth_texture.Load(int3(x_m1, prev_coord.y, 0)) - prev_z) > z_tol)
                                     || (abs(prev_depth_texture.Load(int3(x_p1, prev_coord.y, 0)) - prev_z) > z_tol)
+                                    || (abs(prev_depth_texture.Load(int3(x_p2, prev_coord.y, 0)) - prev_z) > z_tol)
+                                    || (abs(prev_depth_texture.Load(int3(prev_coord.x, y_m2, 0)) - prev_z) > z_tol)
                                     || (abs(prev_depth_texture.Load(int3(prev_coord.x, y_m1, 0)) - prev_z) > z_tol)
-                                    || (abs(prev_depth_texture.Load(int3(prev_coord.x, y_p1, 0)) - prev_z) > z_tol);
+                                    || (abs(prev_depth_texture.Load(int3(prev_coord.x, y_p1, 0)) - prev_z) > z_tol)
+                                    || (abs(prev_depth_texture.Load(int3(prev_coord.x, y_p2, 0)) - prev_z) > z_tol)
+                                    || (abs(prev_depth_texture.Load(int3(x_m1, y_m1, 0)) - prev_z) > z_tol)
+                                    || (abs(prev_depth_texture.Load(int3(x_p1, y_m1, 0)) - prev_z) > z_tol)
+                                    || (abs(prev_depth_texture.Load(int3(x_m1, y_p1, 0)) - prev_z) > z_tol)
+                                    || (abs(prev_depth_texture.Load(int3(x_p1, y_p1, 0)) - prev_z) > z_tol);
                                 if (mat_edge || z_edge) {
-                                    cached_color = prev_color_texture.Load(int3(prev_coord, 0)).rgb;
+                                    float3 pt_col = prev_color_texture.Load(int3(prev_coord, 0)).rgb;
+                                    cached_color = sample_guarded_bilinear_prev(
+                                        previous_uv * viewport_size, mat_id, prev_z, z_tol, int2(max_x, max_y), pt_col);
                                 } else {
                                     cached_color = sample_catmull_rom_5tap(previous_uv, viewport_size, inv_viewport);
                                 }
@@ -1325,8 +1446,11 @@ void tile_feeder_score_main(
             }
             bool is_leading = full_camera_moving ? (leading_alignment > 0.25) : (has_uncached || g_dirty_pixel_count > 0u);
             uint sub_mask = (g_subtile_dirty_mask != 0u) ? (g_subtile_dirty_mask & 0xFFFFu) : 0xFFFFu;
+            bool hier_subtile_mode = (motion_4d_extra.w > 0.5) && (tile_w == 16u) && (tile_h == 16u);
+            uint tile_px_cost = hier_subtile_mode ? max(16u, countbits(sub_mask) * 16u) : (tile_w * tile_h);
             tile_candidate_meta_uav[tile_id] = 0x80000000u | (bucket << 24u) | ((is_leading ? 1u : 0u) << 23u) | sub_mask;
             tile_indirect_args_uav.InterlockedAdd(64u + bucket * 4u, 1u, unused_val);
+            tile_indirect_args_uav.InterlockedAdd(128u + bucket * 4u, tile_px_cost, unused_val);
             tile_state = 1u;
         } else if (tile_is_trailing_starved) {
             tile_candidate_meta_uav[tile_id] = 0u;
@@ -1343,6 +1467,10 @@ void tile_feeder_score_main(
             tile_indirect_args_uav.InterlockedAdd(48, min(g_max_age_in_tile, 254u), unused_val);
         }
 
+        if ((uarch_v2_flags.w & 1u) != 0u && tile_state != 1u) {
+            tile_pub_dir_uav[group_id.xy] = uarch_v2_flags.z;
+        }
+
         uint packed_r = (tile_state & 7u) | ((bucket & 7u) << 3u) | (p8 << 6u) | (e8 << 14u) | (g8 << 22u);
         uint packed_g = l8 | (t8 << 8u) | (age8 << 16u) | (prev_ver << 24u);
         out_tile_dir_uav[group_id.xy] = uint2(packed_r, packed_g);
@@ -1351,21 +1479,27 @@ void tile_feeder_score_main(
 
 [numthreads(256, 1, 1)]
 void tile_queue_admit_main(uint3 dispatch_thread_id : SV_DispatchThreadID) {
+    uint tile_w = tile_grid_params.x;
+    uint tile_h = tile_grid_params.y;
     uint tiles_x = tile_grid_params.z;
     uint tiles_y = tile_grid_params.w;
     uint total_tiles = tiles_x * tiles_y;
     uint tile_budget = viewport_and_budget.z;
     uint morton_limit = viewport_and_budget.w;
+    bool pixel_budget_mode = (uarch_v2_flags.x != 0u);
+    uint pixel_budget = max(256u, uarch_v2_flags.y);
+    bool hier_subtile_mode = (motion_4d_extra.w > 0.5) && (tile_w == 16u) && (tile_h == 16u);
 
-    uint total_candidates = 0u;
-    [unroll]
-    for (uint b = 0u; b < 8u; ++b) {
-        total_candidates += tile_indirect_args_uav.Load(64u + b * 4u);
-    }
-
-    uint admitted_total = min(total_candidates, tile_budget);
-    if (dispatch_thread_id.x == 0u) {
-        tile_indirect_args_uav.Store(0, admitted_total);
+    if (!pixel_budget_mode) {
+        uint total_candidates = 0u;
+        [unroll]
+        for (uint b = 0u; b < 8u; ++b) {
+            total_candidates += tile_indirect_args_uav.Load(64u + b * 4u);
+        }
+        uint admitted_total = min(total_candidates, tile_budget);
+        if (dispatch_thread_id.x == 0u) {
+            tile_indirect_args_uav.Store(0, admitted_total);
+        }
     }
 
     if (dispatch_thread_id.x >= morton_limit) {
@@ -1391,6 +1525,8 @@ void tile_queue_admit_main(uint3 dispatch_thread_id : SV_DispatchThreadID) {
 
     uint bucket = (meta >> 24u) & 7u;
     bool is_leading = ((meta >> 23u) & 1u) != 0u;
+    uint sub_mask = meta & 0xFFFFu;
+    uint tile_px_cost = hier_subtile_mode ? max(16u, countbits(sub_mask) * 16u) : (tile_w * tile_h);
 
     uint bucket_start = 0u;
     [unroll]
@@ -1400,15 +1536,43 @@ void tile_queue_admit_main(uint3 dispatch_thread_id : SV_DispatchThreadID) {
         }
     }
 
-    uint global_slot = tile_budget;
-    if (bucket_start < tile_budget) {
-        uint local_slot = 0u;
-        tile_indirect_args_uav.InterlockedAdd(96u + bucket * 4u, 1u, local_slot);
-        global_slot = bucket_start + local_slot;
+    bool admitted = false;
+    uint global_slot = total_tiles;
+    if (pixel_budget_mode) {
+        uint bucket_px_start = 0u;
+        [unroll]
+        for (uint b3 = 0u; b3 < 8u; ++b3) {
+            if (b3 < bucket) {
+                bucket_px_start += tile_indirect_args_uav.Load(128u + b3 * 4u);
+            }
+        }
+        if (bucket_px_start < pixel_budget) {
+            uint local_px = 0u;
+            tile_indirect_args_uav.InterlockedAdd(160u + bucket * 4u, tile_px_cost, local_px);
+            if (bucket_px_start + local_px < pixel_budget) {
+                uint local_slot = 0u;
+                tile_indirect_args_uav.InterlockedAdd(96u + bucket * 4u, 1u, local_slot);
+                global_slot = bucket_start + local_slot;
+                if (global_slot < total_tiles) {
+                    admitted = true;
+                    uint prev_cnt = 0u;
+                    tile_indirect_args_uav.InterlockedAdd(0, 1u, prev_cnt);
+                }
+            }
+        }
+    } else {
+        if (bucket_start < tile_budget) {
+            uint local_slot = 0u;
+            tile_indirect_args_uav.InterlockedAdd(96u + bucket * 4u, 1u, local_slot);
+            global_slot = bucket_start + local_slot;
+            if (global_slot < tile_budget) {
+                admitted = true;
+            }
+        }
     }
 
     uint unused_val;
-    if (global_slot < tile_budget) {
+    if (admitted) {
         tile_job_queue_uav[global_slot] = (coord.x & 0x7FFu) | ((coord.y & 0x7FFu) << 11u) | (bucket << 24u);
         tile_indirect_args_uav.InterlockedAdd(20, 1u, unused_val);
         if (is_leading) {
@@ -1419,6 +1583,9 @@ void tile_queue_admit_main(uint3 dispatch_thread_id : SV_DispatchThreadID) {
         uint new_state = (policy_flags.y != 0u && motion_4d_params.z > 0.05) ? 2u : 4u;
         dir_entry.x = (dir_entry.x & ~7u) | new_state;
         out_tile_dir_uav[coord] = dir_entry;
+        if ((uarch_v2_flags.w & 1u) != 0u) {
+            tile_pub_dir_uav[coord] = uarch_v2_flags.z;
+        }
         tile_indirect_args_uav.InterlockedAdd(32, 1u, unused_val);
         if (new_state == 2u) {
             tile_indirect_args_uav.InterlockedAdd(24, 1u, unused_val);
@@ -1430,25 +1597,12 @@ void tile_queue_admit_main(uint3 dispatch_thread_id : SV_DispatchThreadID) {
 void tile_execute_main(
     uint3 group_id : SV_GroupID,
     uint3 group_thread_id : SV_GroupThreadID) {
-    uint job_idx = (exec_use_slice != 0u) ? (exec_tile_offset + group_id.x) : group_id.x;
-    if (exec_use_slice != 0u) {
-        uint admitted_total = tile_indirect_args_uav.Load(0);
-        if (job_idx >= admitted_total) {
-            return;
-        }
-    }
-    uint packed = tile_job_queue_uav[job_idx];
-    uint tile_x = packed & 0x7FFu;
-    uint tile_y = (packed >> 11u) & 0x7FFu;
-
     uint tile_w = tile_grid_params.x;
     uint tile_h = tile_grid_params.y;
+    uint tiles_x = tile_grid_params.z;
     uint viewport_width = viewport_and_budget.x;
     uint viewport_height = viewport_and_budget.y;
     float2 inv_viewport = float2(camera_up_rcp_width.w, camera_forward_rcp_height.w);
-
-    uint tile_origin_x = tile_x * tile_w;
-    uint tile_origin_y = tile_y * tile_h;
     uint load_iters = (uint)(ball_center_stress.w + 0.5);
     uint load_kind = (uint)(motion_4d_extra.z + 0.5);
     float3 ball_center = ball_center_stress.xyz;
@@ -1459,41 +1613,99 @@ void tile_execute_main(
 
     uint local_linear = group_thread_id.y * 8u + group_thread_id.x;
     bool hier_subtile_mode = (motion_4d_extra.w > 0.5) && (tile_w == 16u) && (tile_h == 16u);
-    if (hier_subtile_mode) {
-        if (local_linear == 0u) {
-            uint tile_id = tile_y * tile_grid_params.z + tile_x;
-            uint sub_mask = tile_candidate_meta_uav[tile_id] & 0xFFFFu;
-            if (sub_mask == 0u) {
-                sub_mask = 0xFFFFu;
-            }
-            uint cnt = 0u;
-            [unroll]
-            for (uint sb = 0u; sb < 16u; ++sb) {
-                if ((sub_mask & (1u << sb)) != 0u) {
-                    g_active_subtiles[cnt] = sb;
-                    cnt += 1u;
-                }
-            }
-            g_active_subtile_count = cnt;
-        }
-        GroupMemoryBarrierWithGroupSync();
+    bool anchor_reproj_enabled = (anchor_ctrl.x != 0u);
+    uint cur_anchor_gen = anchor_ctrl.y;
+    uint cur_anchor_slot = anchor_ctrl.z & 63u;
+    uint anchor_pool_base = (uint)(anchor_time_params.z + 0.5);
+    uint macro_tiles_x = (viewport_width + 15u) >> 4u;
+    bool use_persistent = (exec_flags & 1u) != 0u;
+    bool is_mid_slice = (exec_flags & 2u) != 0u;
+    bool quad_split = use_persistent && !hier_subtile_mode && (tile_w == 16u) && (tile_h == 16u);
+
+    uint admitted_total = tile_indirect_args_uav.Load(0);
+    uint slice_start = (exec_use_slice != 0u) ? exec_tile_offset : 0u;
+    uint slice_end = (exec_use_slice != 0u) ? min(admitted_total, exec_tile_limit) : admitted_total;
+    if (slice_start >= slice_end) {
+        return;
     }
-
+    uint items_per_tile = quad_split ? 4u : 1u;
+    uint total_work_items = (slice_end - slice_start) * items_per_tile;
     uint local_shaded = 0u;
-    uint total_exec_pixels = hier_subtile_mode ? (g_active_subtile_count * 16u) : (tile_w * tile_h);
 
-    for (uint pix_i = local_linear; pix_i < total_exec_pixels; pix_i += 64u) {
-        uint lx = 0u;
-        uint ly = 0u;
-        if (hier_subtile_mode) {
-            uint sub_id = g_active_subtiles[pix_i >> 4u];
-            uint sub_px = pix_i & 15u;
-            lx = (sub_id & 3u) * 4u + (sub_px & 3u);
-            ly = (sub_id >> 2u) * 4u + (sub_px >> 2u);
+    [loop]
+    for (uint iter = 0u; iter < 4096u; ++iter) {
+        uint work_idx = 0u;
+        if (use_persistent) {
+            if (local_linear == 0u) {
+                uint prev_w = 0u;
+                tile_indirect_args_uav.InterlockedAdd(196u, 1u, prev_w);
+                g_work_item_idx = prev_w;
+            }
+            GroupMemoryBarrierWithGroupSync();
+            work_idx = g_work_item_idx;
+            if (work_idx >= total_work_items) {
+                break;
+            }
         } else {
-            lx = pix_i % tile_w;
-            ly = pix_i / tile_w;
+            if (iter > 0u) {
+                break;
+            }
+            work_idx = group_id.x;
+            if (work_idx >= total_work_items) {
+                break;
+            }
         }
+
+        uint job_idx = slice_start + (quad_split ? (work_idx >> 2u) : work_idx);
+        uint quad_id = quad_split ? (work_idx & 3u) : 0u;
+        uint packed = tile_job_queue_uav[job_idx];
+        uint tile_x = packed & 0x7FFu;
+        uint tile_y = (packed >> 11u) & 0x7FFu;
+        uint tile_id = tile_y * tiles_x + tile_x;
+        uint tile_origin_x = tile_x * tile_w;
+        uint tile_origin_y = tile_y * tile_h;
+
+        if (hier_subtile_mode) {
+            if (local_linear == 0u) {
+                uint sub_mask = tile_candidate_meta_uav[tile_id] & 0xFFFFu;
+                if (sub_mask == 0u) {
+                    sub_mask = 0xFFFFu;
+                }
+                uint cnt = 0u;
+                [unroll]
+                for (uint sb = 0u; sb < 16u; ++sb) {
+                    if ((sub_mask & (1u << sb)) != 0u) {
+                        g_active_subtiles[cnt] = sb;
+                        cnt += 1u;
+                    }
+                }
+                g_active_subtile_count = cnt;
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+
+        uint pool_slot_16 = (anchor_pool_base + job_idx) & 8191u;
+        if (anchor_reproj_enabled && tile_w == 16u && tile_h == 16u && local_linear == 0u && (!quad_split || quad_id == 0u)) {
+            anchor_page_table_uav[uint3(tile_x, tile_y, cur_anchor_slot)] = pool_slot_16 + 1u;
+        }
+
+        uint total_exec_pixels = quad_split ? 64u : (hier_subtile_mode ? (g_active_subtile_count * 16u) : (tile_w * tile_h));
+
+        for (uint pix_i = local_linear; pix_i < total_exec_pixels; pix_i += 64u) {
+            uint lx = 0u;
+            uint ly = 0u;
+            if (quad_split) {
+                lx = (quad_id & 1u) * 8u + group_thread_id.x;
+                ly = (quad_id >> 1u) * 8u + group_thread_id.y;
+            } else if (hier_subtile_mode) {
+                uint sub_id = g_active_subtiles[pix_i >> 4u];
+                uint sub_px = pix_i & 15u;
+                lx = (sub_id & 3u) * 4u + (sub_px & 3u);
+                ly = (sub_id >> 2u) * 4u + (sub_px >> 2u);
+            } else {
+                lx = pix_i % tile_w;
+                ly = pix_i / tile_w;
+            }
         uint px = tile_origin_x + lx;
         uint py = tile_origin_y + ly;
         if (px >= viewport_width || py >= viewport_height) {
@@ -1572,28 +1784,49 @@ void tile_execute_main(
         }
 
         float3 tonemapped = aces_tonemap(shaded);
-        bool anchor_reproj_enabled = (anchor_ctrl.x != 0u);
-        uint cur_anchor_gen = anchor_ctrl.y;
-        uint cur_anchor_slot = anchor_ctrl.z & 15u;
         out_color_uav[uint2(px, py)] = float4(tonemapped, 1.0);
         out_vis_uav[uint2(px, py)] = pack_vis(mat_id, 0u, 0u, out_key_tag, cur_anchor_slot, anchor_reproj_enabled);
         if (anchor_reproj_enabled) {
-            anchor_color_uav[uint3(px, py, cur_anchor_slot)] = float4(saturate(tonemapped), 1.0);
-            anchor_depth_uav[uint3(px, py, cur_anchor_slot)] = linear_view_depth;
-            anchor_meta_uav[uint3(px, py, cur_anchor_slot)] = (mat_id & 15u) | ((cur_anchor_gen & 0xFFFFFFFu) << 4u);
+            uint p_slot = (tile_w == 16u && tile_h == 16u)
+                ? pool_slot_16
+                : ((anchor_pool_base + (py >> 4u) * macro_tiles_x + (px >> 4u)) & 8191u);
+            if (tile_w != 16u || tile_h != 16u) {
+                anchor_page_table_uav[uint3(px >> 4u, py >> 4u, cur_anchor_slot)] = p_slot + 1u;
+            }
+            uint2 atlas_xy = uint2(((p_slot & 127u) << 4u) + (px & 15u), ((p_slot >> 7u) << 4u) + (py & 15u));
+            anchor_pool_color_uav[atlas_xy] = float4(saturate(tonemapped), 1.0);
+            anchor_pool_depth_uav[atlas_xy] = linear_view_depth;
+            anchor_pool_meta_uav[atlas_xy] = (mat_id & 15u) | ((cur_anchor_gen & 0xFFFFFFFu) << 4u);
         }
+    }
+
+    DeviceMemoryBarrierWithGroupSync();
+    if (local_linear == 0u) {
+        bool tile_finished = true;
+        if (quad_split) {
+            uint prev_q = 0u;
+            InterlockedAdd(tile_candidate_meta_uav[tile_id], 0x00010000u, prev_q);
+            tile_finished = (((prev_q >> 16u) & 3u) == 3u);
+        }
+        if (tile_finished) {
+            uint2 dir_entry = out_tile_dir_uav[uint2(tile_x, tile_y)];
+            uint next_ver = (((dir_entry.y >> 24u) & 255u) + 1u) & 255u;
+            dir_entry.y = (dir_entry.y & 0x0000FFFFu) | (next_ver << 24u);
+            out_tile_dir_uav[uint2(tile_x, tile_y)] = dir_entry;
+            if ((uarch_v2_flags.w & 1u) != 0u) {
+                tile_pub_dir_uav[uint2(tile_x, tile_y)] = uarch_v2_flags.z;
+                if (is_mid_slice) {
+                    uint u_pub;
+                    tile_indirect_args_uav.InterlockedAdd(200u, 1u, u_pub);
+                }
+            }
+        }
+    }
     }
 
     uint wave_shaded = WaveActiveSum(local_shaded);
     if (WaveIsFirstLane() && wave_shaded > 0u) {
         uint unused_val;
         tile_indirect_args_uav.InterlockedAdd(40, wave_shaded, unused_val);
-    }
-
-    if (group_thread_id.x == 0u && group_thread_id.y == 0u) {
-        uint2 dir_entry = out_tile_dir_uav[uint2(tile_x, tile_y)];
-        uint next_ver = (((dir_entry.y >> 24u) & 255u) + 1u) & 255u;
-        dir_entry.y = (dir_entry.y & 0x0000FFFFu) | (next_ver << 24u);
-        out_tile_dir_uav[uint2(tile_x, tile_y)] = dir_entry;
     }
 }

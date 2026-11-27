@@ -54,6 +54,10 @@ enum class ControlCommand : WPARAM {
     range_reload = 34,
     range_ads = 35,
     reload_lua = 36,
+    set_per_tile_pub = 37,
+    set_pixel_budget = 38,
+    set_time_anchor = 39,
+    set_persistent_sched = 40,
 };
 
 enum class SceneMode : std::int32_t {
@@ -273,6 +277,12 @@ struct RuntimeState {
     std::uint32_t lua_reload_count;
     std::uint32_t lua_error_count;
     std::int32_t hero_pistol_gltf_loaded;
+    std::int32_t per_tile_pub_enabled;
+    std::int32_t pixel_budget_enabled;
+    std::int32_t time_anchor_enabled;
+    std::int32_t persistent_sched_enabled;
+    std::uint32_t anchor_vram_bytes;
+    std::uint32_t mid_paint_published_tiles;
     std::int32_t async_present_enabled;
     std::int64_t async_paint_count;
     std::int64_t async_reused_presents;

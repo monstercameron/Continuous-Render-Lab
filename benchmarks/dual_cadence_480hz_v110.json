@@ -1,0 +1,383 @@
+{
+  "scenes": {
+    "range": {
+      "fullscreen_480hz": {
+        "live": {
+          "present_hz": 695.6,
+          "paint_hz": 800.7,
+          "reused_presents": 0,
+          "feeder_us": 141.0,
+          "queue_us": 2.5,
+          "execute_us": 442.6,
+          "present_us": 31.5,
+          "total_gpu_us": 617.6,
+          "gpu_ms_per_sec_at_480hz": 296.4,
+          "mean_shaded_tiles": 3600.0,
+          "mean_cached_tiles": 0.0,
+          "max_mid_paint_published_tiles": 0,
+          "anchor_vram_bytes": 25626624,
+          "effective_gpu_ms_per_sec": 296.4
+        },
+        "quality_480hz": null
+      },
+      "coupled_4pct_v100_baseline": {
+        "live": {
+          "present_hz": 972.2,
+          "paint_hz": 721.4,
+          "reused_presents": 0,
+          "feeder_us": 266.5,
+          "queue_us": 3.1,
+          "execute_us": 38.5,
+          "present_us": 30.5,
+          "total_gpu_us": 338.6,
+          "gpu_ms_per_sec_at_480hz": 162.5,
+          "mean_shaded_tiles": 144.0,
+          "mean_cached_tiles": 820.0,
+          "max_mid_paint_published_tiles": 0,
+          "anchor_vram_bytes": 25626624,
+          "effective_gpu_ms_per_sec": 162.5
+        },
+        "quality_480hz": {
+          "psnr_db": 23.08,
+          "seam_excess": 0.2008
+        }
+      },
+      "coupled_4pct_16x16h_v110": {
+        "live": {
+          "present_hz": 792.1,
+          "paint_hz": 986,
+          "reused_presents": 0,
+          "feeder_us": 291.8,
+          "queue_us": 3.1,
+          "execute_us": 41.7,
+          "present_us": 28.9,
+          "total_gpu_us": 365.5,
+          "gpu_ms_per_sec_at_480hz": 175.5,
+          "mean_shaded_tiles": 357.9,
+          "mean_cached_tiles": 1123.1,
+          "max_mid_paint_published_tiles": 0,
+          "anchor_vram_bytes": 25626624,
+          "effective_gpu_ms_per_sec": 175.5
+        },
+        "quality_480hz": {
+          "psnr_db": 25.61,
+          "seam_excess": 0.0505
+        }
+      },
+      "dual_cadence_480hz_async_pertile": {
+        "live": {
+          "present_hz": 478.8,
+          "paint_hz": 480.1,
+          "reused_presents": 0,
+          "feeder_us": 299.8,
+          "queue_us": 3.6,
+          "execute_us": 98.8,
+          "present_us": 97.1,
+          "total_gpu_us": 499.3,
+          "gpu_ms_per_sec_at_480hz": 239.7,
+          "mean_shaded_tiles": 648.0,
+          "mean_cached_tiles": 1514.9,
+          "max_mid_paint_published_tiles": 0,
+          "anchor_vram_bytes": 25626624,
+          "effective_gpu_ms_per_sec": 239.6
+        },
+        "quality_480hz": null
+      }
+    },
+    "corridor": {
+      "fullscreen_480hz": {
+        "live": {
+          "present_hz": 563.9,
+          "paint_hz": 544.4,
+          "reused_presents": 0,
+          "feeder_us": 269.3,
+          "queue_us": 2.3,
+          "execute_us": 585.7,
+          "present_us": 30.8,
+          "total_gpu_us": 888.1,
+          "gpu_ms_per_sec_at_480hz": 426.3,
+          "mean_shaded_tiles": 3600.0,
+          "mean_cached_tiles": 0.0,
+          "max_mid_paint_published_tiles": 0,
+          "anchor_vram_bytes": 25626624,
+          "effective_gpu_ms_per_sec": 426.3
+        },
+        "quality_480hz": null
+      },
+      "coupled_4pct_v100_baseline": {
+        "live": {
+          "present_hz": 820.7,
+          "paint_hz": 1013.1,
+          "reused_presents": 0,
+          "feeder_us": 409.3,
+          "queue_us": 3.3,
+          "execute_us": 79.1,
+          "present_us": 29.9,
+          "total_gpu_us": 521.7,
+          "gpu_ms_per_sec_at_480hz": 250.4,
+          "mean_shaded_tiles": 144.0,
+          "mean_cached_tiles": 1305.9,
+          "max_mid_paint_published_tiles": 0,
+          "anchor_vram_bytes": 25626624,
+          "effective_gpu_ms_per_sec": 250.4
+        },
+        "quality_480hz": {
+          "psnr_db": 31.91,
+          "seam_excess": 0.0393
+        }
+      },
+      "coupled_4pct_16x16h_v110": {
+        "live": {
+          "present_hz": 754.5,
+          "paint_hz": 721.3,
+          "reused_presents": 0,
+          "feeder_us": 450.9,
+          "queue_us": 3.9,
+          "execute_us": 84.3,
+          "present_us": 31.9,
+          "total_gpu_us": 571.0,
+          "gpu_ms_per_sec_at_480hz": 274.1,
+          "mean_shaded_tiles": 226.3,
+          "mean_cached_tiles": 1564.1,
+          "max_mid_paint_published_tiles": 0,
+          "anchor_vram_bytes": 25626624,
+          "effective_gpu_ms_per_sec": 274.1
+        },
+        "quality_480hz": {
+          "psnr_db": 34.82,
+          "seam_excess": 0.0544
+        }
+      },
+      "dual_cadence_480hz_async_pertile": {
+        "live": {
+          "present_hz": 478.6,
+          "paint_hz": 480.7,
+          "reused_presents": 1,
+          "feeder_us": 475.5,
+          "queue_us": 4.3,
+          "execute_us": 160.9,
+          "present_us": 50.9,
+          "total_gpu_us": 691.7,
+          "gpu_ms_per_sec_at_480hz": 332.0,
+          "mean_shaded_tiles": 612.7,
+          "mean_cached_tiles": 1709.3,
+          "max_mid_paint_published_tiles": 0,
+          "anchor_vram_bytes": 25626624,
+          "effective_gpu_ms_per_sec": 332.3
+        },
+        "quality_480hz": null
+      }
+    }
+  },
+  "ablations": {
+    "priority5_time_anchor_480hz_corridor": {
+      "off_16frame": {
+        "psnr_db": 31.39,
+        "seam_excess": 0.0404
+      },
+      "on_64pose_250ms": {
+        "psnr_db": 31.57,
+        "seam_excess": 0.036
+      }
+    },
+    "priority2_pixel_budget_16x16h_480hz_corridor": {
+      "off_tile_count": {
+        "psnr_db": 31.67,
+        "seam_excess": 0.0529
+      },
+      "on_pixel_budget": {
+        "psnr_db": 34.68,
+        "seam_excess": 0.0382
+      }
+    },
+    "priority6_persistent_sched": {
+      "range_b4_ps_off": {
+        "present_hz": 970.1,
+        "paint_hz": 1018.8,
+        "reused_presents": 0,
+        "feeder_us": 276.3,
+        "queue_us": 3.2,
+        "execute_us": 36.9,
+        "present_us": 30.3,
+        "total_gpu_us": 346.8,
+        "gpu_ms_per_sec_at_480hz": 166.4,
+        "mean_shaded_tiles": 144.0,
+        "mean_cached_tiles": 801.9,
+        "max_mid_paint_published_tiles": 0,
+        "anchor_vram_bytes": 25626624
+      },
+      "range_b4_ps_on": {
+        "present_hz": 856.9,
+        "paint_hz": 521.8,
+        "reused_presents": 0,
+        "feeder_us": 289.8,
+        "queue_us": 3.3,
+        "execute_us": 33.1,
+        "present_us": 30.8,
+        "total_gpu_us": 357.0,
+        "gpu_ms_per_sec_at_480hz": 171.4,
+        "mean_shaded_tiles": 144.0,
+        "mean_cached_tiles": 839.1,
+        "max_mid_paint_published_tiles": 0,
+        "anchor_vram_bytes": 25626624
+      },
+      "range_b18_ps_off": {
+        "present_hz": 781.7,
+        "paint_hz": 804.2,
+        "reused_presents": 0,
+        "feeder_us": 291.6,
+        "queue_us": 3.8,
+        "execute_us": 104.4,
+        "present_us": 35.1,
+        "total_gpu_us": 434.8,
+        "gpu_ms_per_sec_at_480hz": 208.7,
+        "mean_shaded_tiles": 639.6,
+        "mean_cached_tiles": 1697.7,
+        "max_mid_paint_published_tiles": 0,
+        "anchor_vram_bytes": 25626624
+      },
+      "range_b18_ps_on": {
+        "present_hz": 809.6,
+        "paint_hz": 852.7,
+        "reused_presents": 0,
+        "feeder_us": 290.8,
+        "queue_us": 3.7,
+        "execute_us": 103.6,
+        "present_us": 30.2,
+        "total_gpu_us": 428.2,
+        "gpu_ms_per_sec_at_480hz": 205.5,
+        "mean_shaded_tiles": 631.8,
+        "mean_cached_tiles": 1695.3,
+        "max_mid_paint_published_tiles": 0,
+        "anchor_vram_bytes": 25626624
+      },
+      "corridor_b4_ps_off": {
+        "present_hz": 809.6,
+        "paint_hz": 951.5,
+        "reused_presents": 0,
+        "feeder_us": 401.7,
+        "queue_us": 3.4,
+        "execute_us": 83.8,
+        "present_us": 30.0,
+        "total_gpu_us": 518.9,
+        "gpu_ms_per_sec_at_480hz": 249.1,
+        "mean_shaded_tiles": 144.0,
+        "mean_cached_tiles": 1268.6,
+        "max_mid_paint_published_tiles": 0,
+        "anchor_vram_bytes": 25626624
+      },
+      "corridor_b4_ps_on": {
+        "present_hz": 850.1,
+        "paint_hz": 582.4,
+        "reused_presents": 0,
+        "feeder_us": 431.2,
+        "queue_us": 3.8,
+        "execute_us": 53.3,
+        "present_us": 31.6,
+        "total_gpu_us": 519.9,
+        "gpu_ms_per_sec_at_480hz": 249.6,
+        "mean_shaded_tiles": 144.0,
+        "mean_cached_tiles": 1319.1,
+        "max_mid_paint_published_tiles": 0,
+        "anchor_vram_bytes": 25626624
+      },
+      "corridor_b18_ps_off": {
+        "present_hz": 706.8,
+        "paint_hz": 932.3,
+        "reused_presents": 0,
+        "feeder_us": 385.9,
+        "queue_us": 3.3,
+        "execute_us": 150.8,
+        "present_us": 33.4,
+        "total_gpu_us": 573.4,
+        "gpu_ms_per_sec_at_480hz": 275.2,
+        "mean_shaded_tiles": 622.7,
+        "mean_cached_tiles": 1616.5,
+        "max_mid_paint_published_tiles": 0,
+        "anchor_vram_bytes": 25626624
+      },
+      "corridor_b18_ps_on": {
+        "present_hz": 749.8,
+        "paint_hz": 830,
+        "reused_presents": 0,
+        "feeder_us": 488.2,
+        "queue_us": 3.7,
+        "execute_us": 159.9,
+        "present_us": 32.2,
+        "total_gpu_us": 684.1,
+        "gpu_ms_per_sec_at_480hz": 328.4,
+        "mean_shaded_tiles": 617.8,
+        "mean_cached_tiles": 1688.5,
+        "max_mid_paint_published_tiles": 0,
+        "anchor_vram_bytes": 25626624
+      }
+    },
+    "priority1_per_tile_pub_overload": {
+      "range_ptp_off": {
+        "present_hz": 119.7,
+        "paint_hz": 42.6,
+        "reused_presents": 163,
+        "feeder_us": 365.7,
+        "queue_us": 3.8,
+        "execute_us": 4256.7,
+        "present_us": 103.9,
+        "total_gpu_us": 4730.0,
+        "gpu_ms_per_sec_at_480hz": 2270.4,
+        "mean_shaded_tiles": 1004.9,
+        "mean_cached_tiles": 766.2,
+        "max_mid_paint_published_tiles": 0,
+        "anchor_vram_bytes": 25626624
+      },
+      "range_ptp_on": {
+        "present_hz": 119.7,
+        "paint_hz": 60.1,
+        "reused_presents": 157,
+        "feeder_us": 421.6,
+        "queue_us": 3.8,
+        "execute_us": 4016.9,
+        "present_us": 97.0,
+        "total_gpu_us": 4539.2,
+        "gpu_ms_per_sec_at_480hz": 2178.8,
+        "mean_shaded_tiles": 947.0,
+        "mean_cached_tiles": 845.2,
+        "max_mid_paint_published_tiles": 1134,
+        "anchor_vram_bytes": 25626624
+      },
+      "corridor_ptp_off": {
+        "present_hz": 119.9,
+        "paint_hz": 21.8,
+        "reused_presents": 224,
+        "feeder_us": 433.7,
+        "queue_us": 4.1,
+        "execute_us": 7893.6,
+        "present_us": 109.9,
+        "total_gpu_us": 8441.2,
+        "gpu_ms_per_sec_at_480hz": 4051.8,
+        "mean_shaded_tiles": 1204.2,
+        "mean_cached_tiles": 404.3,
+        "max_mid_paint_published_tiles": 0,
+        "anchor_vram_bytes": 25626624
+      },
+      "corridor_ptp_on": {
+        "present_hz": 120.5,
+        "paint_hz": 30,
+        "reused_presents": 214,
+        "feeder_us": 448.0,
+        "queue_us": 4.3,
+        "execute_us": 7471.9,
+        "present_us": 100.0,
+        "total_gpu_us": 8024.2,
+        "gpu_ms_per_sec_at_480hz": 3851.6,
+        "mean_shaded_tiles": 1260.0,
+        "mean_cached_tiles": 261.5,
+        "max_mid_paint_published_tiles": 1248,
+        "anchor_vram_bytes": 25626624
+      }
+    },
+    "priority4_sparse_anchor_vram": {
+      "v100_dense_16slice_bytes": 185532416,
+      "v110_sparse_pool_bytes": 25626624,
+      "reduction_factor": 7.24
+    }
+  }
+}

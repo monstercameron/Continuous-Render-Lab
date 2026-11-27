@@ -93,6 +93,12 @@ public:
         bool light_inval_enabled,
         bool decoupled_light_enabled,
         bool anchor_reproj_enabled,
+        bool per_tile_pub_enabled,
+        bool pixel_budget_enabled,
+        bool time_anchor_enabled,
+        bool persistent_sched_enabled,
+        std::uint32_t anchor_vram_bytes,
+        std::uint32_t mid_paint_published_tiles,
         bool async_present_enabled,
         std::int64_t async_paint_count,
         std::int64_t async_reused_presents,
@@ -132,6 +138,12 @@ public:
         std::atomic_ref<std::int32_t>(state_->light_inval_enabled).store(light_inval_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->decoupled_light_enabled).store(decoupled_light_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->anchor_reproj_enabled).store(anchor_reproj_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->per_tile_pub_enabled).store(per_tile_pub_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->pixel_budget_enabled).store(pixel_budget_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->time_anchor_enabled).store(time_anchor_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::int32_t>(state_->persistent_sched_enabled).store(persistent_sched_enabled ? 1 : 0, std::memory_order_release);
+        std::atomic_ref<std::uint32_t>(state_->anchor_vram_bytes).store(anchor_vram_bytes, std::memory_order_release);
+        std::atomic_ref<std::uint32_t>(state_->mid_paint_published_tiles).store(mid_paint_published_tiles, std::memory_order_release);
         std::atomic_ref<std::int32_t>(state_->async_present_enabled).store(async_present_enabled ? 1 : 0, std::memory_order_release);
         std::atomic_ref<std::int64_t>(state_->async_paint_count).store(async_paint_count, std::memory_order_release);
         std::atomic_ref<std::int64_t>(state_->async_reused_presents).store(async_reused_presents, std::memory_order_release);
@@ -454,6 +466,10 @@ struct AppContext {
     bool light_inval_enabled = true;
     bool decoupled_light_enabled = true;
     bool anchor_reproj_enabled = true;
+    bool per_tile_pub_enabled = true;
+    bool pixel_budget_enabled = true;
+    bool time_anchor_enabled = true;
+    bool persistent_sched_enabled = true;
     bool async_present_enabled = false;
     bool range_ads_hold = false;
     bool range_ads_cli = false;
@@ -788,7 +804,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     break;
                 case continuous_render_lab::ControlCommand::scene_reset:
                     if (app->scene_mode == continuous_render_lab::SceneMode::tactical_range) {
-                        app->simulation.reset_for_tactical_range();
+                        app->simulation.reset();
                         app->tactical_range.reset();
                     } else {
                         app->simulation.reset();
@@ -934,6 +950,20 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     break;
                 case continuous_render_lab::ControlCommand::reload_lua:
                     app->tactical_range.reload_lua_scripts();
+                    break;
+                case continuous_render_lab::ControlCommand::set_per_tile_pub:
+                    app->per_tile_pub_enabled = (val != 0);
+                    if (app->renderer) app->renderer->invalidate_cache();
+                    break;
+                case continuous_render_lab::ControlCommand::set_pixel_budget:
+                    app->pixel_budget_enabled = (val != 0);
+                    break;
+                case continuous_render_lab::ControlCommand::set_time_anchor:
+                    app->time_anchor_enabled = (val != 0);
+                    if (app->renderer) app->renderer->invalidate_cache();
+                    break;
+                case continuous_render_lab::ControlCommand::set_persistent_sched:
+                    app->persistent_sched_enabled = (val != 0);
                     break;
             }
             if (app->publisher) {
@@ -1156,6 +1186,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             cfg.light_inval_enabled = app.light_inval_enabled;
             cfg.decoupled_light_enabled = app.decoupled_light_enabled;
             cfg.anchor_reproj_enabled = app.anchor_reproj_enabled;
+            cfg.per_tile_pub_enabled = app.per_tile_pub_enabled;
+            cfg.pixel_budget_enabled = app.pixel_budget_enabled;
+            cfg.time_anchor_enabled = app.time_anchor_enabled;
+            cfg.persistent_sched_enabled = app.persistent_sched_enabled;
             cfg.async_present_enabled = app.calibrator.active ? false : app.async_present_enabled;
             cfg.overlay_enabled = app.overlay_enabled;
             cfg.vsync_enabled = app.vsync_enabled;
@@ -1307,6 +1341,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
                 app.light_inval_enabled,
                 app.decoupled_light_enabled,
                 app.anchor_reproj_enabled,
+                app.per_tile_pub_enabled,
+                app.pixel_budget_enabled,
+                app.time_anchor_enabled,
+                app.persistent_sched_enabled,
+                renderer.anchor_vram_bytes(),
+                exec.tile_metrics.mid_paint_published_tiles,
                 app.async_present_enabled,
                 app.async_paint_count,
                 app.async_reused_presents,
