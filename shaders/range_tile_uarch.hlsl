@@ -108,6 +108,8 @@ groupshared uint g_uncached_count;
 groupshared uint g_softened_count;
 groupshared uint g_max_blur_debt;
 groupshared uint g_max_light_urgency;
+groupshared uint g_viewmodel_count;
+groupshared uint g_vm_disoccl_count;
 groupshared uint g_subtile_dirty_mask;
 groupshared uint g_active_subtiles[16];
 groupshared uint g_active_subtile_count;
@@ -368,6 +370,8 @@ void range_feeder_score_main(
         g_softened_count = 0u;
         g_max_blur_debt = 0u;
         g_max_light_urgency = 0u;
+        g_viewmodel_count = 0u;
+        g_vm_disoccl_count = 0u;
         g_subtile_dirty_mask = 0u;
     }
     GroupMemoryBarrierWithGroupSync();
@@ -433,6 +437,8 @@ void range_feeder_score_main(
     uint local_max_age = 0u;
     uint local_max_blur = 0u;
     uint local_max_light_urg = 0u;
+    uint local_viewmodel = 0u;
+    uint local_vm_disoccl = 0u;
     uint local_subtile_mask = 0u;
 
     uint tile_pixels = tile_w * tile_h;
@@ -457,6 +463,9 @@ void range_feeder_score_main(
         local_non_sky += 1u;
         uint inst_idx = (vis_raw >> 23u) - 1u;
         bool is_viewmodel = ((vis_raw >> 22u) & 1u) != 0u;
+        if (is_viewmodel) {
+            local_viewmodel += 1u;
+        }
         uint tri_id_vis = vis_raw & 0x3FFFFFu;
         uint mat_or_inst = (inst_idx == 0u)
             ? range_vertices[range_indices[tri_id_vis * 3u]].material_id
@@ -505,6 +514,9 @@ void range_feeder_score_main(
             float prev_z = prev_depth_texture.Load(int3(prev_coord, 0));
             uint prev_vis = prev_vis_texture.Load(int3(prev_coord, 0));
             uint prev_id_tag = prev_vis & 127u;
+            if (!is_viewmodel && ((prev_id_tag & 64u) != 0u)) {
+                local_vm_disoccl += 1u;
+            }
             uint prev_anchor_slot = (prev_vis >> 7u) & 127u;
             bool prev_has_anchor = ((prev_vis >> 14u) & 1u) != 0u;
             uint prev_age_raw = (prev_vis >> 15u) & 127u;
@@ -730,19 +742,19 @@ void range_feeder_score_main(
             float rough_fb = 0.65;
             if (v0.material_id >= 16u) {
                 float d2_slice = clamp((float)(v0.material_id - 16u), 0.0, 99.0);
-                base_alb = dust2_albedo_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, d2_slice), 0.75).rgb;
-                float4 orm = dust2_orm_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, d2_slice), 0.75);
+                base_alb = dust2_albedo_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, d2_slice), 0.0).rgb;
+                float4 orm = dust2_orm_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, d2_slice), 0.0);
                 rough_fb = clamp(orm.g, 0.08, 0.95);
                 metallic_fb = saturate(orm.b);
             } else if (v0.material_id == 12u) {
-                base_alb = pbr_hero_albedo.SampleLevel(pbr_aniso_sampler, uv_fb, 0.75).rgb;
-                float4 orm = pbr_hero_orm.SampleLevel(pbr_aniso_sampler, uv_fb, 0.75);
+                base_alb = pbr_hero_albedo.SampleLevel(pbr_aniso_sampler, uv_fb, 0.0).rgb;
+                float4 orm = pbr_hero_orm.SampleLevel(pbr_aniso_sampler, uv_fb, 0.0);
                 rough_fb = clamp(orm.g, 0.08, 0.95);
                 metallic_fb = saturate(orm.b);
             } else {
                 float slice = clamp((float)v0.material_id, 0.0, 11.0);
-                base_alb = pbr_albedo_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, slice), 0.75).rgb;
-                float4 orm = pbr_orm_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, slice), 0.75);
+                base_alb = pbr_albedo_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, slice), 0.0).rgb;
+                float4 orm = pbr_orm_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, slice), 0.0);
                 rough_fb = clamp(orm.g, 0.08, 0.95);
                 metallic_fb = saturate(orm.b);
             }
@@ -756,7 +768,7 @@ void range_feeder_score_main(
                 GpuClusterLight sun_l = cluster_lights_srv[0];
                 float3 sun_dir = normalize(sun_l.dir_cos_outer.xyz);
                 float sun_ndotl = saturate(dot(wn, sun_dir));
-                float3 warm_amb = lerp(float3(0.32, 0.28, 0.23), float3(0.54, 0.52, 0.48), saturate(wn.y * 0.5 + 0.5));
+                float3 warm_amb = lerp(float3(0.24, 0.21, 0.17), float3(0.46, 0.44, 0.40), saturate(wn.y * 0.5 + 0.5));
                 fb = base_alb * (1.0 - metallic_fb) * (warm_amb + sun_l.color_atten.rgb * (sun_ndotl * 0.31831))
                     + env_fb * f0_fb * (0.48 - rough_fb * 0.28);
                 if (!is_viewmodel) {
@@ -786,6 +798,8 @@ void range_feeder_score_main(
     uint wave_max_age = WaveActiveMax(local_max_age);
     uint wave_max_blur = WaveActiveMax(local_max_blur);
     uint wave_max_light_urg = WaveActiveMax(local_max_light_urg);
+    uint wave_viewmodel = WaveActiveSum(local_viewmodel);
+    uint wave_vm_disoccl = WaveActiveSum(local_vm_disoccl);
     uint wave_subtile_mask = WaveActiveBitOr(local_subtile_mask);
     if (WaveIsFirstLane()) {
         uint unused_prev;
@@ -799,6 +813,8 @@ void range_feeder_score_main(
         if (wave_max_age > 0u) InterlockedMax(g_max_age_in_tile, wave_max_age, unused_prev);
         if (wave_max_blur > 0u) InterlockedMax(g_max_blur_debt, wave_max_blur, unused_prev);
         if (wave_max_light_urg > 0u) InterlockedMax(g_max_light_urgency, wave_max_light_urg, unused_prev);
+        if (wave_viewmodel > 0u) InterlockedAdd(g_viewmodel_count, wave_viewmodel, unused_prev);
+        if (wave_vm_disoccl > 0u) InterlockedAdd(g_vm_disoccl_count, wave_vm_disoccl, unused_prev);
         if (wave_subtile_mask > 0u) InterlockedOr(g_subtile_dirty_mask, wave_subtile_mask, unused_prev);
     }
     GroupMemoryBarrierWithGroupSync();
@@ -861,16 +877,19 @@ void range_feeder_score_main(
         uint p8 = min(255u, (uint)(combined_priority * 255.0 + 0.5));
         uint age8 = min(255u, g_max_age_in_tile);
 
+        bool has_viewmodel = (g_viewmodel_count > 0u);
+        bool has_vm_disoccl = (g_vm_disoccl_count > 0u);
         bool wants_full_shade = false;
         if (!has_prev_cache) {
             wants_full_shade = true;
         } else if (!full_camera_moving) {
-            wants_full_shade = (g_dirty_pixel_count > 0u) || (g_softened_count > 0u);
+            wants_full_shade = (g_dirty_pixel_count > 0u) || (g_softened_count > 0u) || has_viewmodel || has_vm_disoccl;
         } else {
             bool sharp_priority_zone = !leading_edge_enabled || in_center_core || on_leading_edge || (dim_gaze > 0.62 && dim_lifetime > 0.40);
             bool disoccl_repair = (g_disoccluded_count > 0u || g_moving_count > 0u)
                 && (in_center_core || on_leading_edge || expected_lifetime > 0.22 || g_uncached_count >= (tile_w * tile_h) / 2u);
-            wants_full_shade = (!tile_is_trailing_starved && (
+            wants_full_shade = has_viewmodel || has_vm_disoccl
+                || (!tile_is_trailing_starved && (
                     (g_dirty_pixel_count > 0u && sharp_priority_zone)
                     || (leading_edge_enabled && on_leading_edge && (g_uncached_count > 0u || decel_boost > 0.08 || g_max_blur_debt >= 32u))
                     || (in_center_core && (g_uncached_count > 0u || g_max_blur_debt >= 40u || g_max_age_in_tile >= 10u))))
@@ -883,7 +902,7 @@ void range_feeder_score_main(
             bool has_uncached = (g_uncached_count > 0u);
             bool has_moving = (g_moving_count > 0u);
             if (!full_camera_moving) {
-                if ((has_uncached && (in_center_core || has_moving)) || g_max_light_urgency >= 180u) {
+                if (has_viewmodel || has_vm_disoccl || (has_uncached && (in_center_core || has_moving)) || g_max_light_urgency >= 180u) {
                     bucket = 0u;
                 } else if (has_uncached || (in_center_core && g_max_blur_debt > 0u) || g_max_light_urgency >= 110u) {
                     bucket = 1u;
@@ -899,7 +918,8 @@ void range_feeder_score_main(
                     bucket = 7u;
                 }
             } else {
-                if ((has_uncached && (on_leading_edge || in_center_core))
+                if (has_viewmodel || has_vm_disoccl
+                    || (has_uncached && (on_leading_edge || in_center_core))
                     || g_max_light_urgency >= 180u) {
                     bucket = 0u;
                 } else if (((on_leading_edge || in_center_core) && g_max_blur_debt >= 48u)
@@ -1310,7 +1330,9 @@ void range_tile_execute_main(
         bool exec_in_center = (exec_fovea_r <= 0.54);
         bool exec_on_lead = (motion_4d_params.z > 0.03) && ((foe_w_exec < 0.65 && dot(p_ndc, lead_dir_exec) > 0.22) || (foe_w_exec >= 0.65 && exec_fovea_r <= 0.60));
         bool has_prev_cache_exec = (policy_flags.x != 0u) && (previous_camera_up_cut.w < 0.5);
-        bool smooth_periph_resolve = has_prev_cache_exec && store_anchor && !exec_in_center && !exec_on_lead && (pre_blur >= 32u || pre_age_raw >= 127u);
+        // Only crossfade peripheral pixels that had valid temporally-reprojected history (pre_age_raw < 127u).
+        // Never blend freshly shaded disoccluded pixels (pre_age_raw >= 127u) with the coarse unlit fallback.
+        bool smooth_periph_resolve = has_prev_cache_exec && store_anchor && !exec_in_center && !exec_on_lead && (pre_blur >= 32u && pre_age_raw < 127u);
 
         float3 display_shaded = shaded;
         uint out_blur_debt = 0u;

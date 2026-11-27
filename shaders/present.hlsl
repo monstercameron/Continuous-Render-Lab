@@ -43,12 +43,22 @@ float4 sample_color_slot(uint slot, float2 uv) {
     return scene_color_slots[0].SampleLevel(linear_clamp_sampler, uv, 0);
 }
 
-float sample_depth_slot(uint slot, float2 uv, float2 viewport_size) {
-    int2 max_px = max(int2(viewport_size) - int2(1, 1), int2(0, 0));
-    int2 px = clamp(int2(uv * viewport_size), int2(0, 0), max_px);
+float4 load_color_slot(uint slot, int2 px) {
+    if (slot == 1u) return scene_color_slots[1].Load(int3(px, 0));
+    if (slot == 2u) return scene_color_slots[2].Load(int3(px, 0));
+    return scene_color_slots[0].Load(int3(px, 0));
+}
+
+float load_depth_slot(uint slot, int2 px) {
     if (slot == 1u) return scene_depth_slots[1].Load(int3(px, 0));
     if (slot == 2u) return scene_depth_slots[2].Load(int3(px, 0));
     return scene_depth_slots[0].Load(int3(px, 0));
+}
+
+float sample_depth_slot(uint slot, float2 uv, float2 viewport_size) {
+    int2 max_px = max(int2(viewport_size) - int2(1, 1), int2(0, 0));
+    int2 px = clamp(int2(uv * viewport_size), int2(0, 0), max_px);
+    return load_depth_slot(slot, px);
 }
 
 uint2 load_dir_slot(uint slot, uint2 tile_coord) {
@@ -296,29 +306,33 @@ float4 pixel_main(VertexOutput input) : SV_Target {
 
     float2 sample_uv = uv;
     if (tile_needs_warp) {
-        float2 ndc_cur = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-        float3 cur_ray = normalize(
-            cur_cam_right_tanx.xyz * (ndc_cur.x * cur_cam_right_tanx.w)
-            + cur_cam_up_warp.xyz * (ndc_cur.y * cur_cam_pos_tany.w)
-            + cur_cam_fwd_unused.xyz);
         float approx_z = sample_depth_slot(active_slot, uv, viewport_size);
-        float3 p_world = cur_cam_pos_tany.xyz + cur_ray * clamp(approx_z, 0.25, 36.0);
-        float3 rel = p_world - warp_pos_rcptany.xyz;
-        float pz = dot(rel, warp_fwd);
-        if (pz > 0.05) {
-            float inv_pz = rcp(pz);
-            float2 uv1 = saturate(float2(
-                dot(rel, warp_right_rcptanx.xyz) * inv_pz * warp_right_rcptanx.w * 0.5 + 0.5,
-                0.5 - dot(rel, warp_up) * inv_pz * warp_pos_rcptany.w * 0.5));
-            float refined_z = sample_depth_slot(active_slot, uv1, viewport_size);
-            float3 p_world2 = cur_cam_pos_tany.xyz + cur_ray * clamp(refined_z, 0.25, 36.0);
-            float3 rel2 = p_world2 - warp_pos_rcptany.xyz;
-            float pz2 = dot(rel2, warp_fwd);
-            if (pz2 > 0.05) {
-                float inv_pz2 = rcp(pz2);
-                sample_uv = saturate(float2(
-                    dot(rel2, warp_right_rcptanx.xyz) * inv_pz2 * warp_right_rcptanx.w * 0.5 + 0.5,
-                    0.5 - dot(rel2, warp_up) * inv_pz2 * warp_pos_rcptany.w * 0.5));
+        if (approx_z > 0.75) {
+            float2 ndc_cur = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+            float3 cur_ray = normalize(
+                cur_cam_right_tanx.xyz * (ndc_cur.x * cur_cam_right_tanx.w)
+                + cur_cam_up_warp.xyz * (ndc_cur.y * cur_cam_pos_tany.w)
+                + cur_cam_fwd_unused.xyz);
+            float3 p_world = cur_cam_pos_tany.xyz + cur_ray * clamp(approx_z, 0.25, 36.0);
+            float3 rel = p_world - warp_pos_rcptany.xyz;
+            float pz = dot(rel, warp_fwd);
+            if (pz > 0.05) {
+                float inv_pz = rcp(pz);
+                float2 uv1 = saturate(float2(
+                    dot(rel, warp_right_rcptanx.xyz) * inv_pz * warp_right_rcptanx.w * 0.5 + 0.5,
+                    0.5 - dot(rel, warp_up) * inv_pz * warp_pos_rcptany.w * 0.5));
+                float refined_z = sample_depth_slot(active_slot, uv1, viewport_size);
+                if (refined_z > 0.75) {
+                    float3 p_world2 = cur_cam_pos_tany.xyz + cur_ray * clamp(refined_z, 0.25, 36.0);
+                    float3 rel2 = p_world2 - warp_pos_rcptany.xyz;
+                    float pz2 = dot(rel2, warp_fwd);
+                    if (pz2 > 0.05) {
+                        float inv_pz2 = rcp(pz2);
+                        sample_uv = saturate(float2(
+                            dot(rel2, warp_right_rcptanx.xyz) * inv_pz2 * warp_right_rcptanx.w * 0.5 + 0.5,
+                            0.5 - dot(rel2, warp_up) * inv_pz2 * warp_pos_rcptany.w * 0.5));
+                    }
+                }
             }
         }
     }
@@ -336,17 +350,19 @@ float4 pixel_main(VertexOutput input) : SV_Target {
         float foe_blur = smoothstep(0.45, 0.88, fovea_r);
         float blur_weight = lerp(rot_blur, foe_blur, foe_weight) * saturate((motion_speed - 0.10) * 1.80);
         if (blur_weight > 0.02) {
-            float center_depth = sample_depth_slot(active_slot, sample_uv, viewport_size);
-            if (center_depth > 0.72) {
+            int2 max_px = max(int2(viewport_size) - int2(1, 1), int2(0, 0));
+            int2 center_px = clamp(int2(sample_uv * viewport_size), int2(0, 0), max_px);
+            float center_depth = load_depth_slot(active_slot, center_px);
+            if (center_depth > 0.75) {
                 float2 blur_axis = (foe_weight > 0.5)
                     ? normalize((sample_uv - 0.5) + float2(1e-4, 1e-4))
                     : float2(lead_dir.x, -lead_dir.y);
                 float2 blur_step = blur_axis * (blur_weight * 0.0036);
                 float z_p = sample_depth_slot(active_slot, saturate(sample_uv + blur_step), viewport_size);
                 float z_m = sample_depth_slot(active_slot, saturate(sample_uv - blur_step), viewport_size);
-                float dz_p = z_p - center_depth;
-                float dz_m = center_depth - z_m;
-                float depth_slope = (abs(dz_p) < abs(dz_m)) ? dz_p : dz_m;
+                float dz_p = (z_p > 0.75) ? (z_p - center_depth) : 1e6;
+                float dz_m = (z_m > 0.75) ? (center_depth - z_m) : 1e6;
+                float depth_slope = (dz_p > 1e5 && dz_m > 1e5) ? 0.0 : ((abs(dz_p) < abs(dz_m)) ? dz_p : dz_m);
                 float max_slope = max(center_depth * 0.06, 0.08);
                 depth_slope = clamp(depth_slope, -max_slope, max_slope);
                 float jitter = frac(52.9829189 * frac(dot(pixel_pos, float2(0.06711056, 0.00583715)))) - 0.5;
@@ -357,15 +373,16 @@ float4 pixel_main(VertexOutput input) : SV_Target {
                     if (tap == 0) continue;
                     float t = (float)tap + jitter * 0.85;
                     float2 tap_uv = saturate(sample_uv + blur_step * t);
-                    float tap_depth = sample_depth_slot(active_slot, tap_uv, viewport_size);
-                    if (tap_depth <= 0.72) continue;
+                    int2 tap_px = clamp(int2(tap_uv * viewport_size), int2(0, 0), max_px);
+                    float tap_depth = load_depth_slot(active_slot, tap_px);
+                    if (tap_depth <= 0.75) continue;
                     float expected_d = max(center_depth + depth_slope * t, 0.1);
                     float rel_d = abs(tap_depth - expected_d) / max(min(tap_depth, expected_d), 0.35);
                     float depth_w = smoothstep(0.032, 0.006, rel_d);
                     if (depth_w <= 1e-3) continue;
                     float spatial_w = 1.0 - abs(t) * 0.11;
                     float w = depth_w * max(spatial_w, 0.12);
-                    accum_color += sample_color_slot(active_slot, tap_uv).rgb * w;
+                    accum_color += load_color_slot(active_slot, tap_px).rgb * w;
                     accum_weight += w;
                 }
                 linear_scene = accum_color / max(accum_weight, 1e-4);

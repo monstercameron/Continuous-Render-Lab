@@ -346,6 +346,8 @@ struct TacticalRangeSimulation::Impl {
     Float3 pistol_muzzle_offset{0.0f, 0.042f, 0.145f};
     Float3 pistol_eject_offset{0.028f, 0.050f, 0.025f};
     float pistol_ads_sight_y = 0.068f;
+    Mat4x4 prev_gun_local = identity_mat4();
+    bool has_prev_gun_local = false;
 
     double phys_accum = 0.0;
     float range_time = 0.0f;
@@ -1155,8 +1157,11 @@ struct TacticalRangeSimulation::Impl {
         const Mat4x4 cam_world = camera_basis_to_world_mat4(camera);
         const Mat4x4 prev_cam_world = camera_basis_to_world_mat4(previous_camera);
         const Mat4x4 gun_local = compute_pistol_root_local(*w);
+        const Mat4x4 prev_local = has_prev_gun_local ? prev_gun_local : gun_local;
         const Mat4x4 gun_world = mul_mat4(cam_world, gun_local);
-        const Mat4x4 prev_gun_world = mul_mat4(prev_cam_world, gun_local);
+        const Mat4x4 prev_gun_world = mul_mat4(prev_cam_world, prev_local);
+        prev_gun_local = gun_local;
+        has_prev_gun_local = true;
 
         const float slide_z_back = -w->slide_blowback * 0.042f;
         const Mat4x4 slide_local = make_translation_mat4(
