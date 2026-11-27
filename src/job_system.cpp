@@ -15,8 +15,15 @@ EngineJobSystem::EngineJobSystem(std::uint32_t requested_workers) {
 }
 
 EngineJobSystem::~EngineJobSystem() {
+    shutdown();
+}
+
+void EngineJobSystem::shutdown() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) {
+            return;
+        }
         stopping_ = true;
     }
     wake_cv_.notify_all();
@@ -25,6 +32,7 @@ EngineJobSystem::~EngineJobSystem() {
             t.join();
         }
     }
+    workers_.clear();
 }
 
 EngineJobSystem& EngineJobSystem::global() {
@@ -36,6 +44,7 @@ void EngineJobSystem::dispatch(std::function<void()> task) {
     if (!task) return;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) return;
         queue_.push_back(std::move(task));
         ++active_tasks_;
     }
@@ -61,19 +70,29 @@ void EngineJobSystem::parallel_for(
         return;
     }
 
-    std::atomic<std::size_t> remaining{batch_count - 1U};
+    std::size_t remaining = batch_count - 1U;
     std::mutex done_mutex;
     std::condition_variable done_cv;
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) {
+            range_fn(0U, item_count);
+            jobs_executed_.fetch_add(1ULL, std::memory_order_relaxed);
+            return;
+        }
         for (std::size_t b = 1U; b < batch_count; ++b) {
             const std::size_t begin = b * grain;
             const std::size_t end = std::min(item_count, begin + grain);
             queue_.push_back([begin, end, &range_fn, &remaining, &done_mutex, &done_cv]() {
                 range_fn(begin, end);
-                if (remaining.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
+                bool finished = false;
+                {
                     std::lock_guard<std::mutex> dl(done_mutex);
+                    --remaining;
+                    finished = (remaining == 0U);
+                }
+                if (finished) {
                     done_cv.notify_one();
                 }
             });
@@ -85,10 +104,8 @@ void EngineJobSystem::parallel_for(
     range_fn(0U, std::min(item_count, grain));
     jobs_executed_.fetch_add(1ULL, std::memory_order_relaxed);
 
-    if (remaining.load(std::memory_order_acquire) > 0U) {
-        std::unique_lock<std::mutex> dl(done_mutex);
-        done_cv.wait(dl, [&remaining]() { return remaining.load(std::memory_order_acquire) == 0U; });
-    }
+    std::unique_lock<std::mutex> dl(done_mutex);
+    done_cv.wait(dl, [&remaining]() { return remaining == 0U; });
 }
 
 void EngineJobSystem::wait_idle() {

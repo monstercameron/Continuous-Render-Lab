@@ -1,5 +1,13 @@
 # Development log
 
+## v1.1.1 — Fix shutdown hang & `ntdll.dll` `0xc0000005` race on window close
+
+- Fixed three shutdown/concurrency bugs caught by the Windows Event Log (`Application Hang` on `WM_CLOSE` and `ntdll.dll` `0xc0000005` at offset `0x6c528`):
+  1. **Stack Use-After-Free in `EngineJobSystem::parallel_for`** (`src/job_system.cpp`): previously, workers decremented `std::atomic<size_t> remaining` before locking stack-local `done_mutex`, allowing the main thread to see `remaining == 0`, return, and destroy `done_mutex`/`done_cv` while a worker still acquired `done_mutex` (causing `0xc0000005` inside `ntdll.dll!RtlAcquireSRWLockExclusive`). Now `remaining` is decremented under `done_mutex` and the main thread always synchronizes through `done_mutex` before returning.
+  2. **Explicit `EngineJobSystem::global().shutdown()` before CRT teardown** (`src/job_system.h`, `src/job_system.cpp`, `src/main.cpp`): worker threads are now joined cleanly before `wWinMain` returns instead of inside an `atexit` static destructor.
+  3. **Ordered D3D12 SwapChain Teardown Before `DestroyWindow`** (`src/main.cpp`): `WM_CLOSE` now sets `app->running = false` and releases mouse-look instead of calling `DestroyWindow(hwnd)` out from under an active `IDXGISwapChain3`; `wWinMain` clears `app.renderer`/`app.publisher`, flushes and destroys `Renderer`, and then destroys `hwnd`.
+- Added standalone runnable inspection script `scripts/inspect_artifacts.py` and verified 10 consecutive interactive launch→active-motion→`WM_CLOSE` stress cycles across both Release and Debug with `0` crashes, `0` hangs, and `0x00000000` exit codes.
+
 ## v1.1.0 — 8-Priority Microarchitectural Upgrade (Per-Tile Publication, Pixel-Budget Admission, 7.24× Sparse Anchor Pool, 64-Pose Time-Based Anchors, Persistent Quadrant Scheduler, 480 Hz Dual-Cadence & Temporal Perceptual Harnesses) + Multi-Scenario Artifact Fixes
 
 - Implemented all eight prioritized microarchitectural upgrades across both **Tactical Range** and **SDF Corridor** (`CMakeLists.txt`, `src/{runtime_state.h,renderer.h,renderer.cpp,main.cpp,cli.cpp,tactical_range.cpp}`, `shaders/{present,tile_uarch,range_tile_uarch}.hlsl`, `scripts/{run_dual_cadence_480hz.py,run_temporal_perceptual_harness.py}`):

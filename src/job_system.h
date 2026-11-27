@@ -25,6 +25,7 @@ public:
     void dispatch(std::function<void()> task);
     void parallel_for(std::size_t item_count, std::size_t grain_size, const std::function<void(std::size_t, std::size_t)>& range_fn);
     void wait_idle();
+    void shutdown();
 
     std::uint32_t worker_count() const { return static_cast<std::uint32_t>(workers_.size()); }
     std::uint64_t jobs_executed() const { return jobs_executed_.load(std::memory_order_relaxed); }

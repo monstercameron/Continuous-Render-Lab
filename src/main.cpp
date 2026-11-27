@@ -1,4 +1,5 @@
 #include "frame_pacer.h"
+#include "job_system.h"
 #include "renderer.h"
 #include "runtime_state.h"
 #include "simulation.h"
@@ -543,8 +544,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
 
     switch (msg) {
         case WM_CLOSE:
+            set_mouse_look(*app, false);
             app->running = false;
-            DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY:
             set_mouse_look(*app, false);
@@ -1413,10 +1414,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             publisher.record_light_invalidated(exec.tile_metrics.light_invalidated_tiles);
             publisher.record_frame(sample, smoothed_interval_us);
         }
+        app.renderer = nullptr;
+        app.publisher = nullptr;
+        renderer.flush();
     } catch (const std::exception& ex) {
+        app.renderer = nullptr;
+        app.publisher = nullptr;
         MessageBoxA(hwnd, ex.what(), "Continuous Render Lab Error", MB_OK | MB_ICONERROR);
+        if (IsWindow(hwnd)) {
+            DestroyWindow(hwnd);
+        }
+        continuous_render_lab::EngineJobSystem::global().shutdown();
         return 1;
     }
 
+    if (IsWindow(hwnd)) {
+        DestroyWindow(hwnd);
+    }
+    MSG drain{};
+    while (PeekMessageW(&drain, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&drain);
+        DispatchMessageW(&drain);
+    }
+    continuous_render_lab::EngineJobSystem::global().shutdown();
     return 0;
 }
