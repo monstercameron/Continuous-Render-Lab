@@ -325,65 +325,46 @@ float4 pixel_main(VertexOutput input) : SV_Target {
 
     bool blur_enabled = visual_flags.x > 0.5;
     float3 linear_scene = sample_color_slot(active_slot, sample_uv).rgb;
-    if (blur_enabled && motion_speed > 0.18) {
+    if (blur_enabled && motion_speed > 0.10) {
         float2 ndc_px = float2(sample_uv.x * 2.0 - 1.0, 1.0 - sample_uv.y * 2.0);
-        float fovea_r = length(float2(ndc_px.x * 0.85, ndc_px.y * 1.05));
-        float peripheral_mask = smoothstep(0.52, 1.05, fovea_r);
         float rot_align = dot(ndc_px, lead_dir);
-        float trailing_mask = smoothstep(0.05, -0.68, rot_align);
-        float vertical_periph = smoothstep(0.76, 1.18, fovea_r) * 0.35 * smoothstep(0.35, -0.10, rot_align);
-        float rot_blur = peripheral_mask * saturate(trailing_mask + vertical_periph);
-        float foe_blur = smoothstep(0.62, 1.15, fovea_r);
-        float blur_weight = lerp(rot_blur, foe_blur, foe_weight) * saturate((motion_speed - 0.18) * 1.25);
-        if (blur_weight > 0.015) {
+        float fovea_r = length(float2(ndc_px.x * 0.85, ndc_px.y * 1.05));
+        float center_clear = smoothstep(0.42, 0.78, fovea_r);
+        float trailing_blur = smoothstep(0.08, -0.45, rot_align);
+        float outer_rim = smoothstep(0.68, 1.02, fovea_r) * smoothstep(0.42, -0.05, rot_align);
+        float rot_blur = center_clear * saturate(max(trailing_blur, outer_rim * 0.75));
+        float foe_blur = smoothstep(0.45, 0.88, fovea_r);
+        float blur_weight = lerp(rot_blur, foe_blur, foe_weight) * saturate((motion_speed - 0.10) * 1.80);
+        if (blur_weight > 0.02) {
             float center_depth = sample_depth_slot(active_slot, sample_uv, viewport_size);
             if (center_depth > 0.72) {
-                float2 raw_axis = (foe_weight > 0.5)
-                    ? ((sample_uv - 0.5) + float2(1e-4, 1e-4))
-                    : (float2(lead_dir.x, -lead_dir.y) + float2(1e-4, 0.0));
-                float2 blur_axis = normalize(raw_axis);
-                float2 perp_axis = float2(-blur_axis.y, blur_axis.x);
-                float inv_aspect = viewport_size.y / max(viewport_size.x, 1.0);
-                float2 aspect_scale = float2(inv_aspect, 1.0);
-                float blur_radius = blur_weight * 0.0042;
-                float2 step_a = blur_axis * aspect_scale * (blur_radius * 0.5);
-                float2 step_p = perp_axis * aspect_scale * (blur_radius * 0.5);
-
-                float z_ap = sample_depth_slot(active_slot, saturate(sample_uv + step_a), viewport_size);
-                float z_am = sample_depth_slot(active_slot, saturate(sample_uv - step_a), viewport_size);
-                float dz_ap = z_ap - center_depth;
-                float dz_am = center_depth - z_am;
-                float slope_a = (abs(dz_ap) < abs(dz_am)) ? dz_ap : dz_am;
-
-                float z_pp = sample_depth_slot(active_slot, saturate(sample_uv + step_p), viewport_size);
-                float z_pm = sample_depth_slot(active_slot, saturate(sample_uv - step_p), viewport_size);
-                float dz_pp = z_pp - center_depth;
-                float dz_pm = center_depth - z_pm;
-                float slope_p = (abs(dz_pp) < abs(dz_pm)) ? dz_pp : dz_pm;
-
+                float2 blur_axis = (foe_weight > 0.5)
+                    ? normalize((sample_uv - 0.5) + float2(1e-4, 1e-4))
+                    : float2(lead_dir.x, -lead_dir.y);
+                float2 blur_step = blur_axis * (blur_weight * 0.0036);
+                float z_p = sample_depth_slot(active_slot, saturate(sample_uv + blur_step), viewport_size);
+                float z_m = sample_depth_slot(active_slot, saturate(sample_uv - blur_step), viewport_size);
+                float dz_p = z_p - center_depth;
+                float dz_m = center_depth - z_m;
+                float depth_slope = (abs(dz_p) < abs(dz_m)) ? dz_p : dz_m;
                 float max_slope = max(center_depth * 0.06, 0.08);
-                slope_a = clamp(slope_a, -max_slope, max_slope) * 2.0;
-                slope_p = clamp(slope_p, -max_slope, max_slope) * 2.0;
-
-                float rand_phase = frac(52.9829189 * frac(dot(pixel_pos, float2(0.06711056, 0.00583715)))) * 6.2831853;
-                float3 accum_color = linear_scene * 1.15;
-                float accum_weight = 1.15;
+                depth_slope = clamp(depth_slope, -max_slope, max_slope);
+                float jitter = frac(52.9829189 * frac(dot(pixel_pos, float2(0.06711056, 0.00583715)))) - 0.5;
+                float3 accum_color = linear_scene;
+                float accum_weight = 1.0;
                 [unroll]
-                for (int k = 0; k < 8; ++k) {
-                    float angle = (float)k * 2.3999632 + rand_phase;
-                    float rad = sqrt(((float)k + 0.5) * 0.125);
-                    float ca = cos(angle) * 1.35 * rad;
-                    float sp = sin(angle) * 0.75 * rad;
-                    float2 tap_offset = (blur_axis * ca + perp_axis * sp) * aspect_scale * blur_radius;
-                    float2 tap_uv = saturate(sample_uv + tap_offset);
+                for (int tap = -6; tap <= 6; ++tap) {
+                    if (tap == 0) continue;
+                    float t = (float)tap + jitter * 0.85;
+                    float2 tap_uv = saturate(sample_uv + blur_step * t);
                     float tap_depth = sample_depth_slot(active_slot, tap_uv, viewport_size);
                     if (tap_depth <= 0.72) continue;
-                    float expected_d = max(center_depth + slope_a * ca + slope_p * sp, 0.1);
+                    float expected_d = max(center_depth + depth_slope * t, 0.1);
                     float rel_d = abs(tap_depth - expected_d) / max(min(tap_depth, expected_d), 0.35);
                     float depth_w = smoothstep(0.032, 0.006, rel_d);
                     if (depth_w <= 1e-3) continue;
-                    float spatial_w = exp(-1.10 * rad * rad);
-                    float w = depth_w * spatial_w;
+                    float spatial_w = 1.0 - abs(t) * 0.11;
+                    float w = depth_w * max(spatial_w, 0.12);
                     accum_color += sample_color_slot(active_slot, tap_uv).rgb * w;
                     accum_weight += w;
                 }

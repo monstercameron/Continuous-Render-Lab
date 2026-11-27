@@ -707,19 +707,19 @@ void range_feeder_score_main(
             float rough_fb = 0.65;
             if (v0.material_id >= 16u) {
                 float d2_slice = clamp((float)(v0.material_id - 16u), 0.0, 99.0);
-                base_alb = dust2_albedo_array.SampleLevel(linear_clamp_sampler, float3(uv_fb, d2_slice), 1.5).rgb;
-                float4 orm = dust2_orm_array.SampleLevel(linear_clamp_sampler, float3(uv_fb, d2_slice), 1.5);
+                base_alb = dust2_albedo_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, d2_slice), 1.5).rgb;
+                float4 orm = dust2_orm_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, d2_slice), 1.5);
                 rough_fb = clamp(orm.g, 0.08, 0.95);
                 metallic_fb = saturate(orm.b);
             } else if (v0.material_id == 12u) {
-                base_alb = pbr_hero_albedo.SampleLevel(linear_clamp_sampler, uv_fb, 1.5).rgb;
-                float4 orm = pbr_hero_orm.SampleLevel(linear_clamp_sampler, uv_fb, 1.5);
+                base_alb = pbr_hero_albedo.SampleLevel(pbr_aniso_sampler, uv_fb, 1.5).rgb;
+                float4 orm = pbr_hero_orm.SampleLevel(pbr_aniso_sampler, uv_fb, 1.5);
                 rough_fb = clamp(orm.g, 0.08, 0.95);
                 metallic_fb = saturate(orm.b);
             } else {
                 float slice = clamp((float)v0.material_id, 0.0, 11.0);
-                base_alb = pbr_albedo_array.SampleLevel(linear_clamp_sampler, float3(uv_fb, slice), 1.5).rgb;
-                float4 orm = pbr_orm_array.SampleLevel(linear_clamp_sampler, float3(uv_fb, slice), 1.5);
+                base_alb = pbr_albedo_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, slice), 1.5).rgb;
+                float4 orm = pbr_orm_array.SampleLevel(pbr_aniso_sampler, float3(uv_fb, slice), 1.5);
                 rough_fb = clamp(orm.g, 0.08, 0.95);
                 metallic_fb = saturate(orm.b);
             }
@@ -847,7 +847,7 @@ void range_feeder_score_main(
             bool has_uncached = (g_uncached_count > 0u);
             bool has_moving = (g_moving_count > 0u);
             if (!full_camera_moving) {
-                if ((has_uncached && (in_center_core || has_moving)) || (g_max_light_urgency >= 180u && in_center_core)) {
+                if ((has_uncached && (in_center_core || has_moving)) || g_max_light_urgency >= 180u) {
                     bucket = 0u;
                 } else if (has_uncached || (in_center_core && g_max_blur_debt > 0u) || g_max_light_urgency >= 110u) {
                     bucket = 1u;
@@ -864,7 +864,7 @@ void range_feeder_score_main(
                 }
             } else {
                 if ((has_uncached && (on_leading_edge || in_center_core))
-                    || (g_max_light_urgency >= 180u && (in_center_core || on_leading_edge))) {
+                    || g_max_light_urgency >= 180u) {
                     bucket = 0u;
                 } else if (((on_leading_edge || in_center_core) && g_max_blur_debt >= 48u)
                     || (has_moving && in_center_core)) {
