@@ -82,8 +82,8 @@ int print_help() {
     std::cout
         << "{\"ok\":true,\"schema_version\":2,\"app\":\"continuous_render_cli\",\"version\":\""
         << CONTINUOUS_RENDER_VERSION
-        << "\",\"commands\":[\"help\",\"version\",\"capabilities\",\"start\",\"instances\",\"status\",\"trace\",\"set\",\"toggle\",\"calibrate\",\"resize\",\"pause\",\"resume\",\"reset\",\"step\",\"capture\",\"step_capture\",\"fire\",\"reload\",\"ads\",\"lua_reload\",\"stop\"],"
-        << "\"set_keys\":{\"scene\":[\"range\",\"corridor\"],\"scene_density\":[\"standard\",\"heavy\"],\"half_res_baseline\":[\"on\",\"off\"],\"scenario\":[\"slow_object\",\"full_motion_4d\",\"pan_right\",\"pan_left\",\"tilt_up\",\"tilt_down\",\"forward_foe\",\"dynamic_light\",\"manual\"],"
+        << "\",\"commands\":[\"help\",\"version\",\"capabilities\",\"start\",\"instances\",\"status\",\"trace\",\"set\",\"toggle\",\"calibrate\",\"resize\",\"pause\",\"resume\",\"reset\",\"step\",\"capture\",\"step_capture\",\"fire\",\"reload\",\"ads\",\"lua_reload\",\"event\",\"stop\"],"
+        << "\"set_keys\":{\"scene\":[\"range\",\"corridor\",\"dust2\"],\"scene_density\":[\"standard\",\"heavy\"],\"half_res_baseline\":[\"on\",\"off\"],\"player_input\":\"0..127\",\"scenario\":[\"slow_object\",\"full_motion_4d\",\"pan_right\",\"pan_left\",\"tilt_up\",\"tilt_down\",\"forward_foe\",\"dynamic_light\",\"manual\"],"
         << "\"view\":[\"tiles_4d\",\"final\",\"priority_4d\",\"dims_split\"],"
         << "\"tile_shape\":[\"16x16\",\"8x8\",\"32x32\",\"4x16\",\"16x4\",\"8x16\",\"16x8\",\"16x16h\"],"
         << "\"tile_budget\":\"1..100\",\"coarse_blur\":[\"on\",\"off\"],\"leading_edge\":[\"on\",\"off\"],\"cache_reuse\":[\"on\",\"off\"],\"tile_grid\":[\"on\",\"off\"],\"pbr\":[\"on\",\"off\"],\"light_inval\":[\"on\",\"off\"],\"decoupled_light\":[\"on\",\"off\"],\"anchor_reproj\":[\"on\",\"off\"],\"per_tile_pub\":[\"on\",\"off\"],\"pixel_budget\":[\"on\",\"off\"],\"time_anchor\":[\"on\",\"off\"],\"persistent_sched\":[\"on\",\"off\"],\"async_present\":[\"on\",\"off\"],\"governor\":[\"on\",\"off\"],"
@@ -269,6 +269,21 @@ int command_status(std::uint32_t pid) {
         << ",\"lua_reloads\":" << std::atomic_ref<const std::uint32_t>(s->lua_reload_count).load(std::memory_order_acquire)
         << ",\"lua_errors\":" << std::atomic_ref<const std::uint32_t>(s->lua_error_count).load(std::memory_order_acquire)
         << ",\"hero_pistol_gltf_loaded\":" << (std::atomic_ref<const std::int32_t>(s->hero_pistol_gltf_loaded).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << "},\"player_physics\":{\"grounded\":" << (std::atomic_ref<const std::int32_t>(s->player_grounded).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"touching_wall\":" << (std::atomic_ref<const std::int32_t>(s->player_touching_wall).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"crouched\":" << (std::atomic_ref<const std::int32_t>(s->player_crouched).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"speed_m_s\":" << (std::atomic_ref<const std::int32_t>(s->player_speed_cm_s).load(std::memory_order_acquire) * 0.01)
+        << ",\"collisions\":" << std::atomic_ref<const std::int32_t>(s->player_collisions).load(std::memory_order_acquire)
+        << ",\"feet_m\":[" << (std::atomic_ref<const std::int32_t>(s->player_feet_x_mm).load(std::memory_order_acquire) * 0.001)
+        << "," << (std::atomic_ref<const std::int32_t>(s->player_feet_y_mm).load(std::memory_order_acquire) * 0.001)
+        << "," << (std::atomic_ref<const std::int32_t>(s->player_feet_z_mm).load(std::memory_order_acquire) * 0.001) << "]"
+        << "},\"dust2\":{\"loaded\":" << (std::atomic_ref<const std::int32_t>(s->dust2_loaded).load(std::memory_order_acquire) != 0 ? "true" : "false")
+        << ",\"octree_nodes\":" << std::atomic_ref<const std::uint32_t>(s->dust2_octree_nodes).load(std::memory_order_acquire)
+        << ",\"culled_nodes\":" << std::atomic_ref<const std::uint32_t>(s->dust2_culled_nodes).load(std::memory_order_acquire)
+        << ",\"submitted_tris\":" << std::atomic_ref<const std::uint32_t>(s->dust2_submitted_tris).load(std::memory_order_acquire)
+        << ",\"total_tris\":" << std::atomic_ref<const std::uint32_t>(s->dust2_total_tris).load(std::memory_order_acquire)
+        << ",\"active_lights\":" << std::atomic_ref<const std::uint32_t>(s->dust2_active_lights).load(std::memory_order_acquire)
+        << ",\"active_probes\":" << std::atomic_ref<const std::uint32_t>(s->dust2_active_probes).load(std::memory_order_acquire)
         << "}}\n";
     return 0;
 }
@@ -343,7 +358,11 @@ int command_set(std::uint32_t pid, std::string_view key, std::string_view value)
         cmd = continuous_render_lab::ControlCommand::set_scene_mode;
         if (value == "range" || value == "tactical_range") encoded = 0;
         else if (value == "corridor" || value == "sdf_corridor") encoded = 1;
+        else if (value == "dust2" || value == "de_dust2") encoded = 2;
         else { std::cout << "{\"ok\":false,\"error\":\"invalid scene\"}\n"; return 1; }
+    } else if (key == "player_input") {
+        cmd = continuous_render_lab::ControlCommand::set_player_test_input;
+        encoded = std::clamp(std::stoi(std::string(value)), 0, 127);
     } else if (key == "scenario") {
         cmd = continuous_render_lab::ControlCommand::set_scenario;
         if (value == "slow_object") encoded = 0;
@@ -600,6 +619,26 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::cout << "{\"ok\":true,\"action\":\"lua_reload\"}\n";
+        return 0;
+    }
+    if (command == "event") {
+        if (argc < 4) {
+            std::cout << "{\"ok\":false,\"error\":\"usage: event <pid> <fire|reload|reset_targets|reset_range|player_jump>\"}\n";
+            return 1;
+        }
+        const std::string_view ev = argv[3];
+        std::int32_t code = 0;
+        if (ev == "fire" || ev == "weapon.fire_requested") code = 1;
+        else if (ev == "reload" || ev == "weapon.reload_requested") code = 2;
+        else if (ev == "reset_targets" || ev == "target.force_reset") code = 3;
+        else if (ev == "reset_range" || ev == "range.reset") code = 4;
+        else if (ev == "player_jump" || ev == "player.jump") code = 5;
+        else { std::cout << "{\"ok\":false,\"error\":\"invalid event\"}\n"; return 1; }
+        if (!send_control(pid, continuous_render_lab::ControlCommand::emit_range_event, code)) {
+            std::cout << "{\"ok\":false,\"error\":\"instance not found\"}\n";
+            return 1;
+        }
+        std::cout << "{\"ok\":true,\"action\":\"event\",\"event\":\"" << ev << "\"}\n";
         return 0;
     }
     if (command == "stop") {

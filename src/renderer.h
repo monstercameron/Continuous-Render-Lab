@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dust2_scene.h"
 #include "frame_pacer.h"
 #include "pbr_assets.h"
 #include "range_mesh.h"
@@ -124,6 +125,8 @@ public:
     std::uint32_t anchor_vram_bytes() const { return anchor_vram_bytes_; }
     std::uint64_t cancelled_paint_jobs() const { return cancelled_paint_jobs_; }
     const RangeGeometryMeta& range_geometry_meta() const { return range_geometry_meta_; }
+    const Dust2MapPackage& dust2_map() const { return dust2_map_; }
+    const Dust2OctreeTelemetry& dust2_octree_telemetry() const { return last_dust2_octree_telemetry_; }
 
 private:
     static constexpr UINT swap_chain_buffer_count = 2;
@@ -134,7 +137,7 @@ private:
     static constexpr UINT anchor_pool_capacity = anchor_pool_tiles_x * anchor_pool_tiles_y;
     static constexpr UINT persistent_worker_groups = 192;
     static constexpr UINT compute_descriptors_per_slot = 29;
-    static constexpr UINT range_compute_descriptors_per_slot = 36;
+    static constexpr UINT range_compute_descriptors_per_slot = 41;
     static constexpr UINT max_range_instances = k_range_max_instances;
     static constexpr UINT present_descriptors_total = 11;
     static constexpr UINT max_tile_capacity = 262144;
@@ -298,16 +301,33 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> range_admit_pipeline_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> range_execute_pipeline_;
     PbrAssetBundle pbr_assets_{};
+    Dust2PbrBundle dust2_pbr_{};
+    Dust2MapPackage dust2_map_{};
+    std::vector<Dust2DrawChunk> dust2_visible_chunks_{};
+    Dust2OctreeTelemetry last_dust2_octree_telemetry_{};
     RangeGeometryMeta range_geometry_meta_{};
     std::array<RangeSubmesh, static_cast<std::size_t>(RangeMeshKind::count)> range_submeshes_{};
+    std::array<RangeSubmesh, static_cast<std::size_t>(RangeMeshKind::count)> dust2_viewmodel_submeshes_{};
     Microsoft::WRL::ComPtr<ID3D12Resource> range_vertex_buffer_;
     Microsoft::WRL::ComPtr<ID3D12Resource> range_index_buffer_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> range_lights_buffer_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> range_probes_buffer_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> dust2_vertex_buffer_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> dust2_index_buffer_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> dust2_lights_buffer_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> dust2_probes_buffer_;
     Microsoft::WRL::ComPtr<ID3D12Resource> range_instance_buffer_;
     std::uint8_t* mapped_range_instances_ = nullptr;
     D3D12_VERTEX_BUFFER_VIEW range_vb_view_{};
     D3D12_INDEX_BUFFER_VIEW range_ib_view_{};
+    D3D12_VERTEX_BUFFER_VIEW dust2_vb_view_{};
+    D3D12_INDEX_BUFFER_VIEW dust2_ib_view_{};
     UINT range_vertex_count_ = 0;
     UINT range_index_count_ = 0;
+    UINT range_light_count_ = 0;
+    UINT range_probe_count_ = 0;
+    UINT dust2_vertex_count_ = 0;
+    UINT dust2_index_count_ = 0;
     Microsoft::WRL::ComPtr<ID3D12Resource> range_vis_raw_target_;
     Microsoft::WRL::ComPtr<ID3D12Resource> range_motion_target_;
     Microsoft::WRL::ComPtr<ID3D12Resource> range_dsv_target_;
@@ -320,6 +340,7 @@ private:
     double prev_range_scene_time_ = 0.0;
     SceneMode last_scene_mode_ = SceneMode::tactical_range;
     bool paint_is_range_ = false;
+    bool paint_is_dust2_ = false;
     std::array<RangeDrawCall, 16> inflight_transparent_draws_{};
     UINT inflight_transparent_count_ = 0;
     Microsoft::WRL::ComPtr<ID3D12Resource> tile_job_queue_uav_;

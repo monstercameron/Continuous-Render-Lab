@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ContinuousRenderLab VERSION 1.2.1 LANGUAGES C CXX)
+project(ContinuousRenderLab VERSION 1.3.0 LANGUAGES C CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "Continuous Render Lab currently requires Windows and Direct3D 12.")
@@ -87,6 +87,7 @@ add_executable(continuous_render_lab WIN32
     src/lua_engine.cpp
     src/tactical_range.cpp
     src/range_mesh.cpp
+    src/dust2_scene.cpp
 )
 add_executable(continuous_render_cli
     src/cli.cpp

@@ -21,6 +21,7 @@ cbuffer TileUarchConstants : register(b0) {
     uint4 anchor_ctrl;
     uint4 uarch_v2_flags;
     float4 anchor_time_params;
+    uint4 world_lighting_params;
 };
 
 cbuffer TileExecSlice : register(b1) {
@@ -430,9 +431,11 @@ void range_feeder_score_main(
             continue;
         }
 
+        bool is_dust2_sky = (world_lighting_params.z & 1u) != 0u;
+        float3 sky_col = is_dust2_sky ? float3(0.58, 0.68, 0.80) : float3(0.035, 0.050, 0.068);
         uint vis_raw = cur_vis_raw_texture.Load(int3(px, py, 0));
         if (vis_raw == 0u) {
-            out_color_uav[uint2(px, py)] = float4(0.035, 0.050, 0.068, 1.0);
+            out_color_uav[uint2(px, py)] = float4(sky_col, 1.0);
             out_vis_uav[uint2(px, py)] = 0u;
             continue;
         }
@@ -679,7 +682,13 @@ void range_feeder_score_main(
             float3 base_alb = float3(0.32, 0.36, 0.40);
             float metallic_fb = 0.05;
             float rough_fb = 0.65;
-            if (v0.material_id == 12u) {
+            if (v0.material_id >= 16u) {
+                float d2_slice = clamp((float)(v0.material_id - 16u), 0.0, 99.0);
+                base_alb = dust2_albedo_array.SampleLevel(linear_clamp_sampler, float3(v0.uv, d2_slice), 2.0).rgb;
+                float4 orm = dust2_orm_array.SampleLevel(linear_clamp_sampler, float3(v0.uv, d2_slice), 2.0);
+                rough_fb = clamp(orm.g, 0.08, 0.95);
+                metallic_fb = saturate(orm.b);
+            } else if (v0.material_id == 12u) {
                 base_alb = pbr_hero_albedo.SampleLevel(linear_clamp_sampler, v0.uv, 2.0).rgb;
                 float4 orm = pbr_hero_orm.SampleLevel(linear_clamp_sampler, v0.uv, 2.0);
                 rough_fb = clamp(orm.g, 0.08, 0.95);
@@ -1115,21 +1124,23 @@ void range_tile_execute_main(
         }
         local_shaded += 1u;
 
+        bool is_dust2_exec = (world_lighting_params.z & 1u) != 0u;
+        float4 exec_sky_col = is_dust2_exec ? float4(0.58, 0.68, 0.80, 1.0) : float4(0.035, 0.050, 0.068, 1.0);
         uint vis_raw = cur_vis_raw_texture.Load(int3(px, py, 0));
         if (vis_raw == 0u) {
-            out_color_uav[uint2(px, py)] = float4(0.035, 0.050, 0.068, 1.0);
+            out_color_uav[uint2(px, py)] = exec_sky_col;
             out_vis_uav[uint2(px, py)] = 0u;
             if (half_res_vrs) {
                 if (px + 1u < viewport_width) {
-                    out_color_uav[uint2(px + 1u, py)] = float4(0.035, 0.050, 0.068, 1.0);
+                    out_color_uav[uint2(px + 1u, py)] = exec_sky_col;
                     out_vis_uav[uint2(px + 1u, py)] = 0u;
                 }
                 if (py + 1u < viewport_height) {
-                    out_color_uav[uint2(px, py + 1u)] = float4(0.035, 0.050, 0.068, 1.0);
+                    out_color_uav[uint2(px, py + 1u)] = exec_sky_col;
                     out_vis_uav[uint2(px, py + 1u)] = 0u;
                 }
                 if (px + 1u < viewport_width && py + 1u < viewport_height) {
-                    out_color_uav[uint2(px + 1u, py + 1u)] = float4(0.035, 0.050, 0.068, 1.0);
+                    out_color_uav[uint2(px + 1u, py + 1u)] = exec_sky_col;
                     out_vis_uav[uint2(px + 1u, py + 1u)] = 0u;
                 }
             }
@@ -1201,6 +1212,7 @@ void range_tile_execute_main(
             cam_pos,
             cam_f,
             light0_pos_radius,
+            world_lighting_params,
             pbr_hero_albedo,
             pbr_hero_normal,
             pbr_hero_orm,

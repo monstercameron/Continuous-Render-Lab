@@ -61,11 +61,14 @@ enum class ControlCommand : WPARAM {
     step_capture = 41,
     set_scene_density = 42,
     set_half_res_baseline = 43,
+    set_player_test_input = 44,
+    emit_range_event = 45,
 };
 
 enum class SceneMode : std::int32_t {
     tactical_range = 0,
     sdf_corridor = 1,
+    de_dust2 = 2,
 };
 
 enum class LoadKind : std::int32_t {
@@ -197,6 +200,7 @@ inline constexpr const char* pacer_mode_name(PacerMode mode) {
 inline constexpr const char* scene_mode_name(SceneMode mode) {
     switch (mode) {
         case SceneMode::sdf_corridor: return "corridor";
+        case SceneMode::de_dust2: return "dust2";
         case SceneMode::tactical_range:
         default: return "range";
     }
@@ -280,6 +284,21 @@ struct RuntimeState {
     std::uint32_t lua_reload_count;
     std::uint32_t lua_error_count;
     std::int32_t hero_pistol_gltf_loaded;
+    std::int32_t player_grounded;
+    std::int32_t player_touching_wall;
+    std::int32_t player_crouched;
+    std::int32_t player_speed_cm_s;
+    std::int32_t player_collisions;
+    std::int32_t player_feet_x_mm;
+    std::int32_t player_feet_y_mm;
+    std::int32_t player_feet_z_mm;
+    std::int32_t dust2_loaded;
+    std::uint32_t dust2_octree_nodes;
+    std::uint32_t dust2_culled_nodes;
+    std::uint32_t dust2_submitted_tris;
+    std::uint32_t dust2_total_tris;
+    std::uint32_t dust2_active_lights;
+    std::uint32_t dust2_active_probes;
     std::int32_t per_tile_pub_enabled;
     std::int32_t pixel_budget_enabled;
     std::int32_t time_anchor_enabled;

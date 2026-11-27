@@ -39,6 +39,7 @@ struct TileUarchConstantsData {
     std::uint32_t anchor_ctrl[4];
     std::uint32_t uarch_v2_flags[4];
     float anchor_time_params[4];
+    std::uint32_t world_lighting_params[4];
 };
 
 struct AnchorPoseGpuData {
@@ -84,6 +85,7 @@ struct RangeSceneConstantsData {
     float previous_camera_forward_time[4];
     float muzzle_light_pos_intensity[4];
     float range_flags[4];
+    std::uint32_t world_lighting_params[4];
 };
 
 static_assert(sizeof(TileUarchConstantsData) <= 512);
@@ -272,13 +274,13 @@ Renderer::Renderer(HWND window)
     srv_descriptor_stride_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
     D3D12_DESCRIPTOR_HEAP_DESC range_compute_heap_desc{};
-    range_compute_heap_desc.NumDescriptors = cache_slot_count * cache_slot_count * range_compute_descriptors_per_slot;
+    range_compute_heap_desc.NumDescriptors = 2u * cache_slot_count * cache_slot_count * range_compute_descriptors_per_slot;
     range_compute_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     range_compute_heap_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     check(device_->CreateDescriptorHeap(&range_compute_heap_desc, IID_PPV_ARGS(&range_compute_heap_)), "Create range compute descriptor heap");
 
     D3D12_DESCRIPTOR_HEAP_DESC range_pbr_heap_desc{};
-    range_pbr_heap_desc.NumDescriptors = 11;
+    range_pbr_heap_desc.NumDescriptors = 21;
     range_pbr_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     range_pbr_heap_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     check(device_->CreateDescriptorHeap(&range_pbr_heap_desc, IID_PPV_ARGS(&range_pbr_srv_heap_)), "Create range PBR SRV heap");
@@ -510,7 +512,12 @@ void Renderer::create_pipelines() {
     range_pbr_range.NumDescriptors = 8;
     range_pbr_range.BaseShaderRegister = 3;
 
-    D3D12_ROOT_PARAMETER range_gfx_params[4]{};
+    D3D12_DESCRIPTOR_RANGE range_ext_range{};
+    range_ext_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    range_ext_range.NumDescriptors = 5;
+    range_ext_range.BaseShaderRegister = 24;
+
+    D3D12_ROOT_PARAMETER range_gfx_params[5]{};
     range_gfx_params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     range_gfx_params[0].Descriptor.ShaderRegister = 0;
     range_gfx_params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -525,9 +532,13 @@ void Renderer::create_pipelines() {
     range_gfx_params[3].DescriptorTable.NumDescriptorRanges = 1;
     range_gfx_params[3].DescriptorTable.pDescriptorRanges = &range_pbr_range;
     range_gfx_params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    range_gfx_params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    range_gfx_params[4].DescriptorTable.NumDescriptorRanges = 1;
+    range_gfx_params[4].DescriptorTable.pDescriptorRanges = &range_ext_range;
+    range_gfx_params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_ROOT_SIGNATURE_DESC range_gfx_rs_desc{};
-    range_gfx_rs_desc.NumParameters = 4;
+    range_gfx_rs_desc.NumParameters = 5;
     range_gfx_rs_desc.pParameters = range_gfx_params;
     range_gfx_rs_desc.NumStaticSamplers = 3;
     range_gfx_rs_desc.pStaticSamplers = range_samplers;
@@ -575,17 +586,17 @@ void Renderer::create_pipelines() {
     trans_depth_range.NumDescriptors = 1;
     trans_depth_range.BaseShaderRegister = 1;
 
-    D3D12_ROOT_PARAMETER range_trans_params[5]{};
-    for (int i = 0; i < 4; ++i) {
+    D3D12_ROOT_PARAMETER range_trans_params[6]{};
+    for (int i = 0; i < 5; ++i) {
         range_trans_params[i] = range_gfx_params[i];
     }
-    range_trans_params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    range_trans_params[4].DescriptorTable.NumDescriptorRanges = 1;
-    range_trans_params[4].DescriptorTable.pDescriptorRanges = &trans_depth_range;
-    range_trans_params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    range_trans_params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    range_trans_params[5].DescriptorTable.NumDescriptorRanges = 1;
+    range_trans_params[5].DescriptorTable.pDescriptorRanges = &trans_depth_range;
+    range_trans_params[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_ROOT_SIGNATURE_DESC range_trans_rs_desc{};
-    range_trans_rs_desc.NumParameters = 5;
+    range_trans_rs_desc.NumParameters = 6;
     range_trans_rs_desc.pParameters = range_trans_params;
     range_trans_rs_desc.NumStaticSamplers = 3;
     range_trans_rs_desc.pStaticSamplers = range_samplers;
@@ -616,14 +627,14 @@ void Renderer::create_pipelines() {
 
     D3D12_DESCRIPTOR_RANGE rc_srv_range{};
     rc_srv_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    rc_srv_range.NumDescriptors = 24;
+    rc_srv_range.NumDescriptors = 29;
     rc_srv_range.BaseShaderRegister = 0;
 
     D3D12_DESCRIPTOR_RANGE rc_uav_range{};
     rc_uav_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
     rc_uav_range.NumDescriptors = 12;
     rc_uav_range.BaseShaderRegister = 0;
-    rc_uav_range.OffsetInDescriptorsFromTableStart = 24;
+    rc_uav_range.OffsetInDescriptorsFromTableStart = 29;
 
     D3D12_DESCRIPTOR_RANGE rc_ranges[2] = {rc_srv_range, rc_uav_range};
     D3D12_ROOT_PARAMETER rc_params[3]{};
@@ -1149,6 +1160,167 @@ void Renderer::create_range_assets_and_meshes() {
     const D3D12_RESOURCE_DESC inst_desc = buffer_desc(inst_bytes);
     check(device_->CreateCommittedResource(&upload_props, D3D12_HEAP_FLAG_NONE, &inst_desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&range_instance_buffer_)), "Create range instance buffer");
     check(range_instance_buffer_->Map(0, &empty_range, reinterpret_cast<void**>(&mapped_range_instances_)), "Map range instance buffer");
+
+    auto upload_default_buffer = [&](const void* src, std::size_t bytes, D3D12_RESOURCE_STATES final_state, const char* label) -> ComPtr<ID3D12Resource> {
+        const std::uint64_t safe_bytes = std::max<std::uint64_t>(bytes, 64ULL);
+        const D3D12_RESOURCE_DESC desc = buffer_desc(safe_bytes);
+        ComPtr<ID3D12Resource> dst_buf;
+        ComPtr<ID3D12Resource> up_buf;
+        check(device_->CreateCommittedResource(&default_props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&dst_buf)), label);
+        check(device_->CreateCommittedResource(&upload_props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&up_buf)), label);
+        void* p = nullptr;
+        check(up_buf->Map(0, &empty_range, &p), label);
+        if (src != nullptr && bytes > 0) {
+            std::memcpy(p, src, bytes);
+        } else {
+            std::memset(p, 0, static_cast<std::size_t>(safe_bytes));
+        }
+        up_buf->Unmap(0, nullptr);
+        check(command_allocators_[0]->Reset(), label);
+        check(command_list_->Reset(command_allocators_[0].Get(), nullptr), label);
+        command_list_->CopyBufferRegion(dst_buf.Get(), 0, up_buf.Get(), 0, safe_bytes);
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition.pResource = dst_buf.Get();
+        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        barrier.Transition.StateAfter = final_state;
+        barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        command_list_->ResourceBarrier(1, &barrier);
+        check(command_list_->Close(), label);
+        ID3D12CommandList* cmd_lists[] = {command_list_.Get()};
+        command_queue_->ExecuteCommandLists(1, cmd_lists);
+        flush();
+        return dst_buf;
+    };
+
+    const auto range_lights = build_range_cluster_lights();
+    const auto range_probes = build_range_visibility_probes();
+    range_light_count_ = static_cast<UINT>(range_lights.size());
+    range_probe_count_ = static_cast<UINT>(range_probes.size());
+    range_lights_buffer_ = upload_default_buffer(
+        range_lights.data(),
+        range_lights.size() * sizeof(GpuClusterLight),
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        "Upload range cluster lights");
+    range_probes_buffer_ = upload_default_buffer(
+        range_probes.data(),
+        range_probes.size() * sizeof(OctreeVisProbeGpu),
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        "Upload range visibility probes");
+
+    dust2_map_ = load_and_build_dust2_map();
+    D3D12_CPU_DESCRIPTOR_HANDLE range_ext_cpu = range_pbr_srv_heap_->GetCPUDescriptorHandleForHeapStart();
+    range_ext_cpu.ptr += 11ULL * srv_descriptor_stride_;
+    D3D12_CPU_DESCRIPTOR_HANDLE dust2_ext_cpu = range_pbr_srv_heap_->GetCPUDescriptorHandleForHeapStart();
+    dust2_ext_cpu.ptr += 16ULL * srv_descriptor_stride_;
+
+    dust2_pbr_ = create_and_upload_dust2_pbr_assets(
+        device_.Get(),
+        command_queue_.Get(),
+        command_allocators_[0].Get(),
+        command_list_.Get(),
+        fence_.Get(),
+        fence_event_.get(),
+        next_fence_value_,
+        dust2_map_.texture_paths,
+        dust2_ext_cpu,
+        srv_descriptor_stride_);
+
+    {
+        const auto d2_alb_desc = dust2_pbr_.albedo_array->GetDesc();
+        auto write_d2_arr = [&](ID3D12Resource* res, DXGI_FORMAT fmt, D3D12_CPU_DESCRIPTOR_HANDLE dst) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+            srv.Format = fmt;
+            srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+            srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            srv.Texture2DArray.MostDetailedMip = 0;
+            srv.Texture2DArray.MipLevels = d2_alb_desc.MipLevels;
+            srv.Texture2DArray.FirstArraySlice = 0;
+            srv.Texture2DArray.ArraySize = std::max<UINT>(1u, dust2_pbr_.material_count);
+            device_->CreateShaderResourceView(res, &srv, dst);
+        };
+        D3D12_CPU_DESCRIPTOR_HANDLE rc = range_ext_cpu;
+        write_d2_arr(dust2_pbr_.albedo_array.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, rc);
+        rc.ptr += srv_descriptor_stride_;
+        write_d2_arr(dust2_pbr_.normal_array.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, rc);
+        rc.ptr += srv_descriptor_stride_;
+        write_d2_arr(dust2_pbr_.orm_array.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, rc);
+    }
+
+    if (dust2_map_.loaded) {
+        std::vector<RangeVertex> combined_d2_verts = dust2_map_.vertices;
+        std::vector<std::uint32_t> combined_d2_indices = dust2_map_.indices;
+        const auto pistol_v_base = static_cast<std::uint32_t>(combined_d2_verts.size());
+        combined_d2_verts.insert(combined_d2_verts.end(), pkg.vertices.begin(), pkg.vertices.end());
+        for (std::size_t mi = 0; mi < static_cast<std::size_t>(RangeMeshKind::count); ++mi) {
+            const auto& rsm = range_submeshes_[mi];
+            dust2_viewmodel_submeshes_[mi].index_offset = static_cast<std::uint32_t>(combined_d2_indices.size());
+            dust2_viewmodel_submeshes_[mi].index_count = rsm.index_count;
+            for (std::uint32_t ii = 0; ii < rsm.index_count; ++ii) {
+                combined_d2_indices.push_back(pistol_v_base + pkg.indices[rsm.index_offset + ii]);
+            }
+        }
+        dust2_vertex_count_ = static_cast<UINT>(combined_d2_verts.size());
+        dust2_index_count_ = static_cast<UINT>(combined_d2_indices.size());
+        const std::size_t d2_vb_bytes = combined_d2_verts.size() * sizeof(RangeVertex);
+        const std::size_t d2_ib_bytes = combined_d2_indices.size() * sizeof(std::uint32_t);
+        dust2_vertex_buffer_ = upload_default_buffer(
+            combined_d2_verts.data(),
+            d2_vb_bytes,
+            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            "Upload Dust2 vertex buffer");
+        dust2_index_buffer_ = upload_default_buffer(
+            combined_d2_indices.data(),
+            d2_ib_bytes,
+            D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            "Upload Dust2 index buffer");
+        dust2_vb_view_.BufferLocation = dust2_vertex_buffer_->GetGPUVirtualAddress();
+        dust2_vb_view_.SizeInBytes = static_cast<UINT>(d2_vb_bytes);
+        dust2_vb_view_.StrideInBytes = static_cast<UINT>(sizeof(RangeVertex));
+        dust2_ib_view_.BufferLocation = dust2_index_buffer_->GetGPUVirtualAddress();
+        dust2_ib_view_.SizeInBytes = static_cast<UINT>(d2_ib_bytes);
+        dust2_ib_view_.Format = DXGI_FORMAT_R32_UINT;
+
+        dust2_lights_buffer_ = upload_default_buffer(
+            dust2_map_.lights.data(),
+            dust2_map_.lights.size() * sizeof(GpuClusterLight),
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            "Upload Dust2 cluster lights");
+        dust2_probes_buffer_ = upload_default_buffer(
+            dust2_map_.probes.data(),
+            dust2_map_.probes.size() * sizeof(OctreeVisProbeGpu),
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            "Upload Dust2 octree probes");
+    }
+
+    auto write_ext_tail = [&](D3D12_CPU_DESCRIPTOR_HANDLE base_cpu, ID3D12Resource* lights_res, UINT light_cnt, ID3D12Resource* probes_res, UINT probe_cnt) {
+        D3D12_CPU_DESCRIPTOR_HANDLE c{base_cpu.ptr + 3ULL * srv_descriptor_stride_};
+        D3D12_SHADER_RESOURCE_VIEW_DESC lsrv{};
+        lsrv.Format = DXGI_FORMAT_UNKNOWN;
+        lsrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        lsrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        lsrv.Buffer.FirstElement = 0;
+        lsrv.Buffer.NumElements = std::max<UINT>(light_cnt, 1u);
+        lsrv.Buffer.StructureByteStride = sizeof(GpuClusterLight);
+        device_->CreateShaderResourceView(lights_res, &lsrv, c);
+        c.ptr += srv_descriptor_stride_;
+
+        D3D12_SHADER_RESOURCE_VIEW_DESC psrv{};
+        psrv.Format = DXGI_FORMAT_UNKNOWN;
+        psrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        psrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        psrv.Buffer.FirstElement = 0;
+        psrv.Buffer.NumElements = std::max<UINT>(probe_cnt, 1u);
+        psrv.Buffer.StructureByteStride = sizeof(OctreeVisProbeGpu);
+        device_->CreateShaderResourceView(probes_res, &psrv, c);
+    };
+    write_ext_tail(range_ext_cpu, range_lights_buffer_.Get(), range_light_count_, range_probes_buffer_.Get(), range_probe_count_);
+    write_ext_tail(
+        dust2_ext_cpu,
+        dust2_lights_buffer_ ? dust2_lights_buffer_.Get() : range_lights_buffer_.Get(),
+        dust2_lights_buffer_ ? static_cast<UINT>(dust2_map_.lights.size()) : range_light_count_,
+        dust2_probes_buffer_ ? dust2_probes_buffer_.Get() : range_probes_buffer_.Get(),
+        dust2_probes_buffer_ ? static_cast<UINT>(dust2_map_.probes.size()) : range_probe_count_);
 }
 
 void Renderer::create_timestamp_resources() {
@@ -1540,84 +1712,110 @@ void Renderer::create_cache_targets() {
     const auto hnrm_desc = pbr_assets_.hero_normal->GetDesc();
     const auto horm_desc = pbr_assets_.hero_orm->GetDesc();
 
-    for (UINT write_slot = 0; write_slot < cache_slot_count; ++write_slot) {
-        for (UINT read_slot = 0; read_slot < cache_slot_count; ++read_slot) {
-            const UINT table_index = write_slot * cache_slot_count + read_slot;
-            D3D12_CPU_DESCRIPTOR_HANDLE h = range_compute_heap_->GetCPUDescriptorHandleForHeapStart();
-            h.ptr += static_cast<SIZE_T>(table_index * range_compute_descriptors_per_slot) * srv_descriptor_stride_;
+    const auto d2_alb_desc = dust2_pbr_.albedo_array->GetDesc();
+    const auto d2_nrm_desc = dust2_pbr_.normal_array->GetDesc();
+    const auto d2_orm_desc = dust2_pbr_.orm_array->GetDesc();
 
-            create_tex_srv(cache_slots_[read_slot].color_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_srv(cache_slots_[read_slot].depth_target.Get(), DXGI_FORMAT_R32_FLOAT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_srv(cache_slots_[read_slot].vis_target.Get(), DXGI_FORMAT_R32_UINT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_array_srv(pbr_assets_.albedo_array.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, alb_desc.MipLevels, alb_desc.DepthOrArraySize, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_array_srv(pbr_assets_.normal_array.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, nrm_desc.MipLevels, nrm_desc.DepthOrArraySize, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_array_srv(pbr_assets_.orm_array.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, orm_desc.MipLevels, orm_desc.DepthOrArraySize, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_mips_srv(pbr_assets_.dfg_lut.Get(), DXGI_FORMAT_R16G16_FLOAT, 1u, h);
-            h.ptr += srv_descriptor_stride_;
-            create_cube_srv(pbr_assets_.env_cubemap.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, env_desc.MipLevels, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_mips_srv(pbr_assets_.hero_albedo.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, halb_desc.MipLevels, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_mips_srv(pbr_assets_.hero_normal.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, hnrm_desc.MipLevels, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_mips_srv(pbr_assets_.hero_orm.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, horm_desc.MipLevels, h);
-            h.ptr += srv_descriptor_stride_;
-            create_structured_srv(range_vertex_buffer_.Get(), 0u, range_vertex_count_, static_cast<UINT>(sizeof(RangeVertex)), h);
-            h.ptr += srv_descriptor_stride_;
-            create_structured_srv(range_index_buffer_.Get(), 0u, range_index_count_, static_cast<UINT>(sizeof(std::uint32_t)), h);
-            h.ptr += srv_descriptor_stride_;
-            create_structured_srv(range_instance_buffer_.Get(), write_slot * max_range_instances, max_range_instances, static_cast<UINT>(sizeof(RangeInstanceGpu)), h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_srv(range_vis_raw_target_.Get(), DXGI_FORMAT_R32_UINT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_srv(cache_slots_[write_slot].depth_target.Get(), DXGI_FORMAT_R32_FLOAT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_srv(range_motion_target_.Get(), DXGI_FORMAT_R16G16_FLOAT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_srv(cache_slots_[read_slot].tile_dir_target.Get(), DXGI_FORMAT_R32G32_UINT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_srv(anchor_pool_color_.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_srv(anchor_pool_depth_.Get(), DXGI_FORMAT_R32_FLOAT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_srv(anchor_pool_meta_.Get(), DXGI_FORMAT_R32_UINT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_array_srv(anchor_page_table_.Get(), DXGI_FORMAT_R16_UINT, 1u, anchor_pose_count, h);
-            h.ptr += srv_descriptor_stride_;
-            create_structured_srv(anchor_pose_buffer_.Get(), 0u, anchor_pose_count, static_cast<UINT>(sizeof(AnchorPoseGpuData)), h);
-            h.ptr += srv_descriptor_stride_;
-            create_structured_srv(anchor_pool_slot_gen_.Get(), 0u, anchor_pool_capacity, static_cast<UINT>(sizeof(std::uint32_t)), h);
-            h.ptr += srv_descriptor_stride_;
+    for (UINT world_idx = 0; world_idx < 2u; ++world_idx) {
+        const bool is_d2_table = (world_idx == 1u) && dust2_vertex_buffer_ && dust2_index_buffer_;
+        ID3D12Resource* vb_res = is_d2_table ? dust2_vertex_buffer_.Get() : range_vertex_buffer_.Get();
+        ID3D12Resource* ib_res = is_d2_table ? dust2_index_buffer_.Get() : range_index_buffer_.Get();
+        const UINT vb_cnt = is_d2_table ? dust2_vertex_count_ : range_vertex_count_;
+        const UINT ib_cnt = is_d2_table ? dust2_index_count_ : range_index_count_;
+        ID3D12Resource* lights_res = (is_d2_table && dust2_lights_buffer_) ? dust2_lights_buffer_.Get() : range_lights_buffer_.Get();
+        const UINT light_cnt = (is_d2_table && dust2_lights_buffer_) ? static_cast<UINT>(dust2_map_.lights.size()) : range_light_count_;
+        ID3D12Resource* probes_res = (is_d2_table && dust2_probes_buffer_) ? dust2_probes_buffer_.Get() : range_probes_buffer_.Get();
+        const UINT probe_cnt = (is_d2_table && dust2_probes_buffer_) ? static_cast<UINT>(dust2_map_.probes.size()) : range_probe_count_;
 
-            create_tex_uav(cache_slots_[write_slot].color_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_uav(cache_slots_[write_slot].vis_target.Get(), DXGI_FORMAT_R32_UINT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_uav(cache_slots_[write_slot].tile_dir_target.Get(), DXGI_FORMAT_R32G32_UINT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_structured_uav(tile_job_queue_uav_.Get(), max_tile_capacity, h);
-            h.ptr += srv_descriptor_stride_;
-            create_structured_uav(tile_candidate_meta_uav_.Get(), max_tile_capacity, h);
-            h.ptr += srv_descriptor_stride_;
-            create_raw_uav(tile_indirect_args_uav_.Get(), indirect_u32_count, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_uav(anchor_pool_color_.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_uav(anchor_pool_depth_.Get(), DXGI_FORMAT_R32_FLOAT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_uav(anchor_pool_meta_.Get(), DXGI_FORMAT_R32_UINT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_array_uav(anchor_page_table_.Get(), DXGI_FORMAT_R16_UINT, anchor_pose_count, h);
-            h.ptr += srv_descriptor_stride_;
-            create_tex_uav(tile_pub_staging_target_.Get(), DXGI_FORMAT_R32_UINT, h);
-            h.ptr += srv_descriptor_stride_;
-            create_structured_uav(anchor_pool_slot_gen_.Get(), anchor_pool_capacity, h);
+        for (UINT write_slot = 0; write_slot < cache_slot_count; ++write_slot) {
+            for (UINT read_slot = 0; read_slot < cache_slot_count; ++read_slot) {
+                const UINT table_index = world_idx * cache_slot_count * cache_slot_count + write_slot * cache_slot_count + read_slot;
+                D3D12_CPU_DESCRIPTOR_HANDLE h = range_compute_heap_->GetCPUDescriptorHandleForHeapStart();
+                h.ptr += static_cast<SIZE_T>(table_index * range_compute_descriptors_per_slot) * srv_descriptor_stride_;
+
+                create_tex_srv(cache_slots_[read_slot].color_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_srv(cache_slots_[read_slot].depth_target.Get(), DXGI_FORMAT_R32_FLOAT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_srv(cache_slots_[read_slot].vis_target.Get(), DXGI_FORMAT_R32_UINT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_array_srv(pbr_assets_.albedo_array.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, alb_desc.MipLevels, alb_desc.DepthOrArraySize, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_array_srv(pbr_assets_.normal_array.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, nrm_desc.MipLevels, nrm_desc.DepthOrArraySize, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_array_srv(pbr_assets_.orm_array.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, orm_desc.MipLevels, orm_desc.DepthOrArraySize, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_mips_srv(pbr_assets_.dfg_lut.Get(), DXGI_FORMAT_R16G16_FLOAT, 1u, h);
+                h.ptr += srv_descriptor_stride_;
+                create_cube_srv(pbr_assets_.env_cubemap.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, env_desc.MipLevels, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_mips_srv(pbr_assets_.hero_albedo.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, halb_desc.MipLevels, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_mips_srv(pbr_assets_.hero_normal.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, hnrm_desc.MipLevels, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_mips_srv(pbr_assets_.hero_orm.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, horm_desc.MipLevels, h);
+                h.ptr += srv_descriptor_stride_;
+                create_structured_srv(vb_res, 0u, vb_cnt, static_cast<UINT>(sizeof(RangeVertex)), h);
+                h.ptr += srv_descriptor_stride_;
+                create_structured_srv(ib_res, 0u, ib_cnt, static_cast<UINT>(sizeof(std::uint32_t)), h);
+                h.ptr += srv_descriptor_stride_;
+                create_structured_srv(range_instance_buffer_.Get(), write_slot * max_range_instances, max_range_instances, static_cast<UINT>(sizeof(RangeInstanceGpu)), h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_srv(range_vis_raw_target_.Get(), DXGI_FORMAT_R32_UINT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_srv(cache_slots_[write_slot].depth_target.Get(), DXGI_FORMAT_R32_FLOAT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_srv(range_motion_target_.Get(), DXGI_FORMAT_R16G16_FLOAT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_srv(cache_slots_[read_slot].tile_dir_target.Get(), DXGI_FORMAT_R32G32_UINT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_srv(anchor_pool_color_.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_srv(anchor_pool_depth_.Get(), DXGI_FORMAT_R32_FLOAT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_srv(anchor_pool_meta_.Get(), DXGI_FORMAT_R32_UINT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_array_srv(anchor_page_table_.Get(), DXGI_FORMAT_R16_UINT, 1u, anchor_pose_count, h);
+                h.ptr += srv_descriptor_stride_;
+                create_structured_srv(anchor_pose_buffer_.Get(), 0u, anchor_pose_count, static_cast<UINT>(sizeof(AnchorPoseGpuData)), h);
+                h.ptr += srv_descriptor_stride_;
+                create_structured_srv(anchor_pool_slot_gen_.Get(), 0u, anchor_pool_capacity, static_cast<UINT>(sizeof(std::uint32_t)), h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_array_srv(dust2_pbr_.albedo_array.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, d2_alb_desc.MipLevels, d2_alb_desc.DepthOrArraySize, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_array_srv(dust2_pbr_.normal_array.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, d2_nrm_desc.MipLevels, d2_nrm_desc.DepthOrArraySize, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_array_srv(dust2_pbr_.orm_array.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, d2_orm_desc.MipLevels, d2_orm_desc.DepthOrArraySize, h);
+                h.ptr += srv_descriptor_stride_;
+                create_structured_srv(lights_res, 0u, std::max<UINT>(light_cnt, 1u), static_cast<UINT>(sizeof(GpuClusterLight)), h);
+                h.ptr += srv_descriptor_stride_;
+                create_structured_srv(probes_res, 0u, std::max<UINT>(probe_cnt, 1u), static_cast<UINT>(sizeof(OctreeVisProbeGpu)), h);
+                h.ptr += srv_descriptor_stride_;
+
+                create_tex_uav(cache_slots_[write_slot].color_target.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_uav(cache_slots_[write_slot].vis_target.Get(), DXGI_FORMAT_R32_UINT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_uav(cache_slots_[write_slot].tile_dir_target.Get(), DXGI_FORMAT_R32G32_UINT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_structured_uav(tile_job_queue_uav_.Get(), max_tile_capacity, h);
+                h.ptr += srv_descriptor_stride_;
+                create_structured_uav(tile_candidate_meta_uav_.Get(), max_tile_capacity, h);
+                h.ptr += srv_descriptor_stride_;
+                create_raw_uav(tile_indirect_args_uav_.Get(), indirect_u32_count, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_uav(anchor_pool_color_.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_uav(anchor_pool_depth_.Get(), DXGI_FORMAT_R32_FLOAT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_uav(anchor_pool_meta_.Get(), DXGI_FORMAT_R32_UINT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_array_uav(anchor_page_table_.Get(), DXGI_FORMAT_R16_UINT, anchor_pose_count, h);
+                h.ptr += srv_descriptor_stride_;
+                create_tex_uav(tile_pub_staging_target_.Get(), DXGI_FORMAT_R32_UINT, h);
+                h.ptr += srv_descriptor_stride_;
+                create_structured_uav(anchor_pool_slot_gen_.Get(), anchor_pool_capacity, h);
+            }
         }
     }
 
@@ -1858,6 +2056,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
         paint_slice_first_chunk_ = false;
         has_async_paint_metrics_ = false;
         paint_is_range_ = false;
+        paint_is_dust2_ = false;
         inflight_transparent_count_ = 0u;
         prev_muzzle_intensity_ = 0.0f;
         anchor_poses_.fill(AnchorPoseEntry{});
@@ -2056,7 +2255,22 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
     tile_cb.policy_flags[2] = config.leading_edge_enabled ? 1u : 0u;
     tile_cb.policy_flags[3] = static_cast<std::uint32_t>(config.snapshot.frame_id & 0xFFFFFFFFULL);
 
-    const bool is_range = (config.scene_mode == SceneMode::tactical_range && config.range_frame != nullptr);
+    const bool use_dust2 = (config.scene_mode == SceneMode::de_dust2 && dust2_map_.loaded && dust2_vertex_buffer_ && dust2_index_buffer_ && config.range_frame != nullptr);
+    const bool is_range = ((config.scene_mode == SceneMode::tactical_range || use_dust2) && config.range_frame != nullptr);
+    const std::uint32_t active_lights = use_dust2 ? static_cast<std::uint32_t>(dust2_map_.lights.size()) : range_light_count_;
+    const std::uint32_t active_probes = use_dust2 ? static_cast<std::uint32_t>(dust2_map_.probes.size()) : range_probe_count_;
+    tile_cb.world_lighting_params[0] = active_lights;
+    tile_cb.world_lighting_params[1] = active_probes;
+    tile_cb.world_lighting_params[2] = use_dust2 ? 1u : 0u;
+    tile_cb.world_lighting_params[3] = static_cast<std::uint32_t>(config.snapshot.frame_id & 0xFFFFFFFFULL);
+    if (use_dust2) {
+        select_dust2_octree_draws(
+            dust2_map_,
+            config.snapshot.camera,
+            aspect,
+            dust2_visible_chunks_,
+            last_dust2_octree_telemetry_);
+    }
     if (is_range) {
         const auto& hud = config.range_frame->hud;
         const float muzzle_intensity = hud.muzzle_flash_alpha * 1.4f;
@@ -2112,6 +2326,7 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
         rcb.range_flags[1] = 1.0f;
         rcb.range_flags[2] = static_cast<float>(prev_range_scene_time_);
         rcb.range_flags[3] = 0.0f;
+        std::memcpy(rcb.world_lighting_params, tile_cb.world_lighting_params, sizeof(rcb.world_lighting_params));
         std::memcpy(mapped_range_scene_cb_ + static_cast<std::size_t>(slot) * 256u, &rcb, sizeof(rcb));
         std::memcpy(
             mapped_range_instances_ + static_cast<std::size_t>(slot) * max_range_instances * sizeof(RangeInstanceGpu),
@@ -2143,8 +2358,8 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
         cmd->RSSetViewports(1, &rvp);
         cmd->RSSetScissorRects(1, &rsc);
         cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        cmd->IASetVertexBuffers(0, 1, &range_vb_view_);
-        cmd->IASetIndexBuffer(&range_ib_view_);
+        cmd->IASetVertexBuffers(0, 1, use_dust2 ? &dust2_vb_view_ : &range_vb_view_);
+        cmd->IASetIndexBuffer(use_dust2 ? &dust2_ib_view_ : &range_ib_view_);
 
         ID3D12DescriptorHeap* pbr_heaps[] = {range_pbr_srv_heap_.Get()};
         cmd->SetDescriptorHeaps(1, pbr_heaps);
@@ -2155,21 +2370,47 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
             2,
             range_instance_buffer_->GetGPUVirtualAddress() + static_cast<std::uint64_t>(write_slot) * max_range_instances * sizeof(RangeInstanceGpu));
         cmd->SetGraphicsRootDescriptorTable(3, range_pbr_srv_heap_->GetGPUDescriptorHandleForHeapStart());
+        D3D12_GPU_DESCRIPTOR_HANDLE ext_srv = range_pbr_srv_heap_->GetGPUDescriptorHandleForHeapStart();
+        ext_srv.ptr += static_cast<UINT64>(use_dust2 ? 16u : 11u) * srv_descriptor_stride_;
+        cmd->SetGraphicsRootDescriptorTable(4, ext_srv);
 
-        for (std::uint32_t d = 0u; d < rf.draw_count; ++d) {
-            const auto& draw = rf.draws[d];
-            if (draw.viewmodel || draw.mesh == RangeMeshKind::transparent_glass) continue;
-            const auto& sub = range_submeshes_[static_cast<std::size_t>(draw.mesh)];
-            if (sub.index_count == 0u) continue;
-            const std::uint32_t meta[4] = {draw.instance_index, 0u, sub.index_offset / 3u, 0u};
-            cmd->SetGraphicsRoot32BitConstants(1, 4, meta, 0);
-            cmd->DrawIndexedInstanced(sub.index_count, 1u, sub.index_offset, 0, 0u);
+        const auto& active_submeshes = use_dust2 ? dust2_viewmodel_submeshes_ : range_submeshes_;
+        if (use_dust2) {
+            for (const auto& ch : dust2_visible_chunks_) {
+                const std::uint32_t meta[4] = {0u, 0u, ch.index_offset / 3u, 0u};
+                cmd->SetGraphicsRoot32BitConstants(1, 4, meta, 0);
+                cmd->DrawIndexedInstanced(ch.index_count, 1u, ch.index_offset, 0, 0u);
+            }
+            for (std::uint32_t d = 0u; d < rf.draw_count; ++d) {
+                const auto& draw = rf.draws[d];
+                if (draw.viewmodel) continue;
+                if (draw.mesh == RangeMeshKind::static_world
+                    || draw.mesh == RangeMeshKind::target_plate
+                    || draw.mesh == RangeMeshKind::transparent_glass) {
+                    continue;
+                }
+                const auto& sub = active_submeshes[static_cast<std::size_t>(draw.mesh)];
+                if (sub.index_count == 0u) continue;
+                const std::uint32_t meta[4] = {draw.instance_index, 0u, sub.index_offset / 3u, 0u};
+                cmd->SetGraphicsRoot32BitConstants(1, 4, meta, 0);
+                cmd->DrawIndexedInstanced(sub.index_count, 1u, sub.index_offset, 0, 0u);
+            }
+        } else {
+            for (std::uint32_t d = 0u; d < rf.draw_count; ++d) {
+                const auto& draw = rf.draws[d];
+                if (draw.viewmodel || draw.mesh == RangeMeshKind::transparent_glass) continue;
+                const auto& sub = range_submeshes_[static_cast<std::size_t>(draw.mesh)];
+                if (sub.index_count == 0u) continue;
+                const std::uint32_t meta[4] = {draw.instance_index, 0u, sub.index_offset / 3u, 0u};
+                cmd->SetGraphicsRoot32BitConstants(1, 4, meta, 0);
+                cmd->DrawIndexedInstanced(sub.index_count, 1u, sub.index_offset, 0, 0u);
+            }
         }
         cmd->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
         for (std::uint32_t d = 0u; d < rf.draw_count; ++d) {
             const auto& draw = rf.draws[d];
             if (!draw.viewmodel || draw.mesh == RangeMeshKind::transparent_glass) continue;
-            const auto& sub = range_submeshes_[static_cast<std::size_t>(draw.mesh)];
+            const auto& sub = active_submeshes[static_cast<std::size_t>(draw.mesh)];
             if (sub.index_count == 0u) continue;
             const std::uint32_t meta[4] = {draw.instance_index, 1u, sub.index_offset / 3u, 0u};
             cmd->SetGraphicsRoot32BitConstants(1, 4, meta, 0);
@@ -2199,9 +2440,12 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
             2,
             range_instance_buffer_->GetGPUVirtualAddress() + static_cast<std::uint64_t>(write_slot) * max_range_instances * sizeof(RangeInstanceGpu));
         cmd->SetGraphicsRootDescriptorTable(3, range_pbr_srv_heap_->GetGPUDescriptorHandleForHeapStart());
+        D3D12_GPU_DESCRIPTOR_HANDLE ext_srv = range_pbr_srv_heap_->GetGPUDescriptorHandleForHeapStart();
+        ext_srv.ptr += static_cast<UINT64>(11u) * srv_descriptor_stride_;
+        cmd->SetGraphicsRootDescriptorTable(4, ext_srv);
         D3D12_GPU_DESCRIPTOR_HANDLE depth_srv = range_pbr_srv_heap_->GetGPUDescriptorHandleForHeapStart();
         depth_srv.ptr += static_cast<UINT64>(8u + write_slot) * srv_descriptor_stride_;
-        cmd->SetGraphicsRootDescriptorTable(4, depth_srv);
+        cmd->SetGraphicsRootDescriptorTable(5, depth_srv);
 
         for (UINT i = 0u; i < glass_count; ++i) {
             const auto& draw = glass_draws[i];
@@ -2364,7 +2608,8 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
                     paint_cmd_list_->SetDescriptorHeaps(1, p_heaps);
                     paint_cmd_list_->SetComputeRootSignature(range_compute_root_signature_.Get());
                     paint_cmd_list_->SetComputeRootConstantBufferView(0, paint_constant_buffer_->GetGPUVirtualAddress());
-                    const UINT table_index = paint_write_slot_ * cache_slot_count + paint_read_slot_;
+                    const UINT table_index = (paint_is_dust2_ ? cache_slot_count * cache_slot_count : 0u)
+                        + paint_write_slot_ * cache_slot_count + paint_read_slot_;
                     D3D12_GPU_DESCRIPTOR_HANDLE p_handle = range_compute_heap_->GetGPUDescriptorHandleForHeapStart();
                     p_handle.ptr += static_cast<UINT64>(table_index * range_compute_descriptors_per_slot) * srv_descriptor_stride_;
                     paint_cmd_list_->SetComputeRootDescriptorTable(1, p_handle);
@@ -2599,12 +2844,13 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
                 std::memcpy(mapped_paint_constants_, &tile_cb, sizeof(tile_cb));
                 upload_range_slot_data(next_write);
                 paint_is_range_ = is_range;
+                paint_is_dust2_ = use_dust2;
                 paint_pose_slot_ = active_anchor_slot;
                 paint_use_persistent_ = use_persistent;
                 paint_per_tile_pub_ = use_per_tile_pub;
                 inflight_paint_time_ = config.snapshot.scene_time_seconds;
                 inflight_transparent_count_ = 0u;
-                if (is_range) {
+                if (is_range && !use_dust2) {
                     for (std::uint32_t d = 0u; d < config.range_frame->draw_count; ++d) {
                         if (config.range_frame->draws[d].mesh == RangeMeshKind::transparent_glass && inflight_transparent_count_ < inflight_transparent_draws_.size()) {
                             inflight_transparent_draws_[inflight_transparent_count_++] = config.range_frame->draws[d];
@@ -2738,7 +2984,8 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
                     paint_cmd_list_->SetDescriptorHeaps(1, p_heaps);
                     paint_cmd_list_->SetComputeRootSignature(range_compute_root_signature_.Get());
                     paint_cmd_list_->SetComputeRootConstantBufferView(0, paint_constant_buffer_->GetGPUVirtualAddress());
-                    const UINT table_index = next_write * cache_slot_count + next_read;
+                    const UINT table_index = (use_dust2 ? cache_slot_count * cache_slot_count : 0u)
+                        + next_write * cache_slot_count + next_read;
                     D3D12_GPU_DESCRIPTOR_HANDLE p_handle = range_compute_heap_->GetGPUDescriptorHandleForHeapStart();
                     p_handle.ptr += static_cast<UINT64>(table_index * range_compute_descriptors_per_slot) * srv_descriptor_stride_;
                     paint_cmd_list_->SetComputeRootDescriptorTable(1, p_handle);
@@ -3278,7 +3525,8 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
             command_list_->SetComputeRootConstantBufferView(
                 0,
                 tile_constant_buffer_->GetGPUVirtualAddress() + static_cast<std::uint64_t>(buffer_index) * tile_constant_stride);
-            const UINT table_index = write_slot * cache_slot_count + read_slot;
+            const UINT table_index = (use_dust2 ? cache_slot_count * cache_slot_count : 0u)
+                + write_slot * cache_slot_count + read_slot;
             D3D12_GPU_DESCRIPTOR_HANDLE compute_gpu_handle = range_compute_heap_->GetGPUDescriptorHandleForHeapStart();
             compute_gpu_handle.ptr += static_cast<UINT64>(table_index * range_compute_descriptors_per_slot) * srv_descriptor_stride_;
             command_list_->SetComputeRootDescriptorTable(1, compute_gpu_handle);
@@ -3329,9 +3577,11 @@ FrameExecutionResult Renderer::render_and_present(const RenderFrameConfig& confi
 
             std::array<RangeDrawCall, 16> glass_draws{};
             UINT glass_count = 0u;
-            for (std::uint32_t d = 0u; d < config.range_frame->draw_count; ++d) {
-                if (config.range_frame->draws[d].mesh == RangeMeshKind::transparent_glass && glass_count < glass_draws.size()) {
-                    glass_draws[glass_count++] = config.range_frame->draws[d];
+            if (!use_dust2) {
+                for (std::uint32_t d = 0u; d < config.range_frame->draw_count; ++d) {
+                    if (config.range_frame->draws[d].mesh == RangeMeshKind::transparent_glass && glass_count < glass_draws.size()) {
+                        glass_draws[glass_count++] = config.range_frame->draws[d];
+                    }
                 }
             }
             if (glass_count > 0u) {
